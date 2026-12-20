@@ -348,4 +348,103 @@ describe('Bio-State Simulator Engine QA (Master Plan Section 5 + Organ Motility)
       resFast.steps[idx40].organs.heartRateBpm + 6,
     );
   });
+
+  it('10. Slouched posture after spicy/large meal raises intra-abdominal pressure & GERD reflux risk vs upright', () => {
+    const baseMeal = createMealEventFromFood('ramen_spicy', 360);
+    const slouched: ScenarioConfig = {
+      id: 'slouch-gerd',
+      name: 'Slouched after spicy meal',
+      subtitle: '',
+      sleepQualityPrev: 0.7,
+      events: [
+        baseMeal,
+        { id: 'pos-s', type: 'posture', label: 'Slouch', timeMin: 375, durationMin: 150, neckAngleDeg: 35, slouchFactor: 0.85 },
+      ],
+    };
+    const upright: ScenarioConfig = {
+      id: 'upright-gerd',
+      name: 'Upright after spicy meal',
+      subtitle: '',
+      sleepQualityPrev: 0.7,
+      events: [
+        baseMeal,
+        { id: 'pos-u', type: 'posture', label: 'Upright', timeMin: 375, durationMin: 150, neckAngleDeg: 10, slouchFactor: 0.1 },
+      ],
+    };
+
+    const resSlouch = runSimulation(DEFAULT_USER_PROFILE, slouched);
+    const resUpright = runSimulation(DEFAULT_USER_PROFILE, upright);
+    const idx45 = Math.floor((360 + 45) / STEP_MINUTES);
+
+    expect(resSlouch.steps[idx45].organs.intraAbdominalPressure).toBeGreaterThan(
+      resUpright.steps[idx45].organs.intraAbdominalPressure + 20,
+    );
+    expect(resSlouch.summary.peakGerdRisk).toBeGreaterThan(resUpright.summary.peakGerdRisk + 10);
+  });
+
+  it('11. Veggies/protein-first + slow eating lowers peak glucose and GERD risk vs carbs-first + fast eating', () => {
+    const goodOrder: ScenarioConfig = {
+      id: 'good-order',
+      name: 'Veggies/Protein first slow',
+      subtitle: '',
+      sleepQualityPrev: 0.75,
+      events: [
+        {
+          ...createMealEventFromFood('ramen_spicy', 360),
+          foodOrder: 'veggies_protein_first',
+          eatingSpeed: 'slow',
+        },
+      ],
+    };
+    const badOrder: ScenarioConfig = {
+      id: 'bad-order',
+      name: 'Carbs first fast',
+      subtitle: '',
+      sleepQualityPrev: 0.75,
+      events: [
+        {
+          ...createMealEventFromFood('ramen_spicy', 360),
+          foodOrder: 'carbs_first',
+          eatingSpeed: 'fast',
+        },
+      ],
+    };
+
+    const resGood = runSimulation(DEFAULT_USER_PROFILE, goodOrder);
+    const resBad = runSimulation(DEFAULT_USER_PROFILE, badOrder);
+
+    expect(resGood.summary.peakGlucoseMgDl).toBeLessThan(resBad.summary.peakGlucoseMgDl - 12);
+    expect(resGood.summary.peakGerdRisk).toBeLessThan(resBad.summary.peakGerdRisk - 8);
+  });
+
+  it('12. Heavy meal + alcohol reduces HRV and diaphragm excursion while raising respiratory rate & facial flush (<16ms)', () => {
+    const fasting: ScenarioConfig = {
+      id: 'fast-hrv',
+      name: 'Fasting',
+      subtitle: '',
+      sleepQualityPrev: 0.8,
+      events: [],
+    };
+    const porkSoju: ScenarioConfig = {
+      id: 'pork-hrv',
+      name: 'Pork & Soju',
+      subtitle: '',
+      sleepQualityPrev: 0.8,
+      events: [createMealEventFromFood('samgyeopsal_soju', 360)],
+    };
+
+    const resFast = runSimulation(DEFAULT_USER_PROFILE, fasting);
+    const resPork = runSimulation(DEFAULT_USER_PROFILE, porkSoju);
+    const idx40 = Math.floor((360 + 40) / STEP_MINUTES);
+
+    expect(resPork.steps[idx40].organs.hrvMs).toBeLessThan(resFast.steps[idx40].organs.hrvMs - 15);
+    expect(resPork.steps[idx40].organs.diaphragmExcursionPct).toBeLessThan(
+      resFast.steps[idx40].organs.diaphragmExcursionPct - 15,
+    );
+    expect(resPork.steps[idx40].organs.respiratoryRateBpm).toBeGreaterThan(
+      resFast.steps[idx40].organs.respiratoryRateBpm + 1.5,
+    );
+    expect(resPork.steps[idx40].organs.facialFlushPct).toBeGreaterThan(35);
+    expect(resPork.summary.computeTimeMs).toBeLessThan(16);
+  });
 });

@@ -33,6 +33,8 @@ export interface LoftSlice {
   spineGroove?: number;
   /** Optional subtle pectoral/sternum contour at front (+Z) */
   chestContour?: number;
+  /** Optional subtle facial sculpt at front (+Z): orbital recess + nose bridge */
+  faceSculpt?: number;
   /** Zone blending weights for live thermal heatmap */
   heat?: Partial<HeatZoneWeights>;
 }
@@ -164,6 +166,17 @@ export function createSculptedLoftGeometry(
         const pecLobe = Math.sin(Math.min(1, absSin * 1.45) * Math.PI);
         const sternumDip = Math.exp(-Math.pow(absSin / 0.16, 2)) * 0.45;
         z += s.chestContour * (pecLobe - sternumDip) * Math.pow(cosT, 1.3);
+      }
+
+      // Subtle anatomical face sculpt (nose bridge ridge + orbital socket hollows)
+      if (s.faceSculpt && cosT > 0.35) {
+        const absSin = Math.abs(sinT);
+        const noseBridge = Math.exp(-Math.pow(absSin / 0.14, 2)) * 0.015 * s.faceSculpt;
+        const eyeSocket =
+          Math.exp(-Math.pow((absSin - 0.38) / 0.16, 2)) *
+          (s.faceSculpt > 0.7 ? -0.008 : -0.002) *
+          s.faceSculpt;
+        z += (noseBridge + eyeSocket) * Math.pow(cosT, 1.6);
       }
 
       const vIdx = i * ringVerts + j;
@@ -307,7 +320,7 @@ export function buildAnatomyMeshBank(isFemale: boolean) {
     { y: 0.225, rx: 0.180 * shoulderScale, rzFront: 0.108, rzBack: 0.106, offsetZ: -0.002, squareness: 2.55, spineGroove: 0.014, chestContour: 0.01, heat: { trapezius: 0.72, thoracic: 0.2, cervical: 0.08, limb: 0 } },
     { y: 0.275, rx: 0.142 * shoulderScale, rzFront: 0.082, rzBack: 0.086, offsetZ: -0.005, squareness: 2.25, spineGroove: 0.012, heat: { trapezius: 0.78, cervical: 0.22, limb: 0 } },
     { y: 0.305, rx: 0.082, rzFront: 0.062, rzBack: 0.068, offsetZ: -0.004, squareness: 2.0, spineGroove: 0.008, heat: { cervical: 0.52, trapezius: 0.48, limb: 0 } },
-  ], 34);
+  ], 40);
 
   // Neck column (local origin at CervicalLower base)
   const neck = createSculptedLoftGeometry([
@@ -315,17 +328,18 @@ export function buildAnatomyMeshBank(isFemale: boolean) {
     { y: 0.042, rx: 0.054, rzFront: 0.052, rzBack: 0.054, offsetZ: 0.004, squareness: 2.0, heat: { cervical: 0.92, trapezius: 0.08, limb: 0 } },
     { y: 0.095, rx: 0.052, rzFront: 0.052, rzBack: 0.056, offsetZ: 0.006, squareness: 2.0, heat: { cervical: 0.96, head: 0.04, limb: 0 } },
     { y: 0.128, rx: 0.054, rzFront: 0.054, rzBack: 0.058, offsetZ: 0.008, squareness: 2.0, heat: { cervical: 0.85, head: 0.15, limb: 0 } },
-  ], 24);
-
-  // Sculpted Cranium & Jawline (local origin at atlanto-occipital joint / HeadNode)
-  const head = createSculptedLoftGeometry([
-    { y: -0.012, rx: 0.036, rzFront: 0.058, rzBack: 0.030, offsetZ: 0.038, squareness: 2.1, heat: { head: 0.75, cervical: 0.25, limb: 0 } }, // chin
-    { y: 0.025, rx: 0.058, rzFront: 0.082, rzBack: 0.056, offsetZ: 0.026, squareness: 2.15, heat: { head: 0.85, cervical: 0.15, limb: 0 } }, // mandible
-    { y: 0.075, rx: 0.074, rzFront: 0.095, rzBack: 0.088, offsetZ: 0.012, squareness: 2.1, heat: { head: 1, limb: 0 } }, // cheek/nose level
-    { y: 0.125, rx: 0.079, rzFront: 0.094, rzBack: 0.098, offsetZ: 0.006, squareness: 2.05, heat: { head: 1, limb: 0 } }, // brow/temples
-    { y: 0.175, rx: 0.073, rzFront: 0.084, rzBack: 0.090, offsetZ: 0.002, squareness: 2.0, heat: { head: 1, limb: 0 } }, // upper cranium
-    { y: 0.212, rx: 0.044, rzFront: 0.048, rzBack: 0.052, offsetZ: 0.000, squareness: 2.0, heat: { head: 1, limb: 0 } }, // crown
   ], 28);
+
+  // Sculpted Cranium, Jawline, Orbital Recess & Nose Bridge (local origin at HeadNode)
+  const head = createSculptedLoftGeometry([
+    { y: -0.012, rx: 0.034, rzFront: 0.058, rzBack: 0.030, offsetZ: 0.039, squareness: 2.05, heat: { head: 0.75, cervical: 0.25, limb: 0 } }, // chin
+    { y: 0.024, rx: 0.056, rzFront: 0.082, rzBack: 0.056, offsetZ: 0.026, squareness: 2.1, faceSculpt: 0.35, heat: { head: 0.85, cervical: 0.15, limb: 0 } }, // mandible/lips
+    { y: 0.068, rx: 0.072, rzFront: 0.092, rzBack: 0.086, offsetZ: 0.014, squareness: 2.08, faceSculpt: 0.65, heat: { head: 1, limb: 0 } }, // cheekbones/nose tip
+    { y: 0.104, rx: 0.078, rzFront: 0.091, rzBack: 0.095, offsetZ: 0.008, squareness: 2.05, faceSculpt: 0.95, heat: { head: 1, limb: 0 } }, // orbital sockets & bridge
+    { y: 0.136, rx: 0.079, rzFront: 0.093, rzBack: 0.098, offsetZ: 0.005, squareness: 2.02, faceSculpt: 0.2, heat: { head: 1, limb: 0 } }, // brow/forehead
+    { y: 0.178, rx: 0.072, rzFront: 0.083, rzBack: 0.089, offsetZ: 0.002, squareness: 2.0, heat: { head: 1, limb: 0 } }, // upper cranium
+    { y: 0.214, rx: 0.043, rzFront: 0.047, rzBack: 0.051, offsetZ: 0.000, squareness: 2.0, heat: { head: 1, limb: 0 } }, // crown
+  ], 36);
 
   // Upper Arm (origin at shoulder joint, hangs along -Y)
   const upperArm = createSculptedLoftGeometry([

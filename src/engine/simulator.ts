@@ -71,9 +71,11 @@ export function computeInstantPoseLoads(
   const pelvicTiltDeg = clamp(7 + clampedSlouch * 14 - clampedMove * 3, 4, 24);
   const headWeightKg = computeEffectiveHeadWeightKg(clampedNeck, weightKg);
 
-  // Reflect acute stress/movement onto heart rate & gut motility (brain-gut axis)
+  // Reflect acute stress/movement/slouch onto heart rate, gut motility, IAP, GERD, respiration & HRV
   const stressDiff = clampedStress - baseStep.activeStress;
   const moveDiff = clampedMove - baseStep.movementPulse;
+  const slouchDiff = clampedSlouch - baseStep.effectiveSlouchFactor;
+
   const heartRateBpm = clamp(
     baseStep.organs.heartRateBpm + stressDiff * 18 + moveDiff * 14,
     52,
@@ -83,6 +85,32 @@ export function computeInstantPoseLoads(
     baseStep.organs.smallIntestinePeristalsis - stressDiff * 24 + moveDiff * 18,
     5,
     100,
+  );
+  const intraAbdominalPressure = clamp(
+    baseStep.organs.intraAbdominalPressure + slouchDiff * 44 - moveDiff * 8,
+    5,
+    100,
+  );
+  const gerdFactor = baseStep.organs.stomachFillPct > 15 ? 1 : 0.25;
+  const gerdRefluxRisk = clamp(
+    baseStep.organs.gerdRefluxRisk + slouchDiff * 36 * gerdFactor + stressDiff * 10 - moveDiff * 12,
+    0,
+    100,
+  );
+  const diaphragmExcursionPct = clamp(
+    baseStep.organs.diaphragmExcursionPct - slouchDiff * 22 + moveDiff * 8,
+    40,
+    100,
+  );
+  const respiratoryRateBpm = clamp(
+    baseStep.organs.respiratoryRateBpm + stressDiff * 3.8 + slouchDiff * 1.9 + moveDiff * 3.2,
+    10,
+    24,
+  );
+  const hrvMs = clamp(
+    baseStep.organs.hrvMs - stressDiff * 22 + moveDiff * 4,
+    18,
+    95,
   );
 
   return {
@@ -105,6 +133,11 @@ export function computeInstantPoseLoads(
       ...baseStep.organs,
       heartRateBpm: Math.round(heartRateBpm),
       smallIntestinePeristalsis: Math.round(smallIntestinePeristalsis * 10) / 10,
+      intraAbdominalPressure: Math.round(intraAbdominalPressure * 10) / 10,
+      gerdRefluxRisk: Math.round(gerdRefluxRisk * 10) / 10,
+      diaphragmExcursionPct: Math.round(diaphragmExcursionPct * 10) / 10,
+      respiratoryRateBpm: Math.round(respiratoryRateBpm * 10) / 10,
+      hrvMs: Math.round(hrvMs),
     },
   };
 }
@@ -124,6 +157,10 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
   const mealSodiumArr = new Float64Array(STEP_COUNT);
   const mealSpiceArr = new Float64Array(STEP_COUNT);
   const mealAlcoholArr = new Float64Array(STEP_COUNT);
+  const mealOrderModArr = new Float64Array(STEP_COUNT);
+  const mealSpeedModArr = new Float64Array(STEP_COUNT);
+  mealOrderModArr.fill(1.0);
+  mealSpeedModArr.fill(1.0);
 
   const caffeineInMg = new Float64Array(STEP_COUNT);
   const waterInMl = new Float64Array(STEP_COUNT);
@@ -157,6 +194,20 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
       const spice = clamp(ev.mealSpiciness ?? 0, 0, 1);
       const alcoholG = clamp(ev.mealAlcoholG ?? 0, 0, 60);
 
+      // Default 'balanced' / 'normal' = exact 1.0 to preserve baseline test curves
+      const orderMod =
+        ev.foodOrder === 'veggies_protein_first'
+          ? 0.78
+          : ev.foodOrder === 'carbs_first'
+            ? 1.14
+            : 1.0;
+      const speedMod =
+        ev.eatingSpeed === 'fast'
+          ? 1.12
+          : ev.eatingSpeed === 'slow'
+            ? 0.9
+            : 1.0;
+
       for (let i = startIdx; i <= endIdx; i++) {
         mealInGL[i] += gl / n;
         mealInPFWeighted[i] += (gl / n) * pf;
@@ -167,6 +218,8 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
         mealSodiumArr[i] += sodiumMg / n;
         mealSpiceArr[i] += spice / n;
         mealAlcoholArr[i] += alcoholG / n;
+        mealOrderModArr[i] = orderMod;
+        mealSpeedModArr[i] = speedMod;
       }
     } else if (ev.type === 'caffeine') {
       const mg = clamp(ev.caffeineMg ?? 0, 0, 400);
@@ -241,6 +294,9 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
   let liverLoadState = 14;
   let pancreasState = 12;
   let kidneyLoadState = 14;
+  let activeOrderMod = 1.0;
+  let activeSpeedMod = 1.0;
+  let speedStressPool = 0;
 
   let lastPeakGL = 0;
   let lastMealPF = 0.5;
@@ -258,6 +314,7 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
   let loggedHighSodium = false;
   let loggedSplanchnic = false;
   let loggedFiberMotility = false;
+  let loggedGerdAlert = false;
   let stretchEventsSeen = 0;
 
   const steps: BioStepState[] = new Array(STEP_COUNT);
@@ -286,6 +343,8 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
   let peakGallbladderContraction = 12;
   let peakKidneyLoad = 14;
   let peakBloatingPct = 0;
+  let peakGerdRisk = 0;
+  let minHrvMs = 95;
 
   for (let i = 0; i < STEP_COUNT; i++) {
     const timeMin = i * STEP_MINUTES;
@@ -304,6 +363,13 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
       gutPF = totalGL > 0 ? (gutGL * gutPF + incomingGL * incomingPF) / totalGL : incomingPF;
       gutGL = Math.min(180, totalGL);
       lastMealPF = gutPF;
+      activeOrderMod = mealOrderModArr[i];
+      activeSpeedMod = mealSpeedModArr[i];
+      if (mealSpeedModArr[i] > 1.05) {
+        speedStressPool = clamp(speedStressPool + 0.35, 0, 1.0);
+      } else if (mealSpeedModArr[i] < 0.95) {
+        speedStressPool = clamp(speedStressPool - 0.15, 0, 1.0);
+      }
       if (incomingGL > 4 || gutGL > 55) {
         lastPeakGL = Math.max(lastPeakGL, gutGL);
         minutesSinceHighGLPeak = 0;
@@ -311,14 +377,19 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
     } else if (minutesSinceHighGLPeak < 999) {
       minutesSinceHighGLPeak += STEP_MINUTES;
     }
+    speedStressPool = speedStressPool * Math.exp(-0.55 * dtHours);
 
-    // Protein/fat slows gastric emptying & blunts peak/reactive crash
-    const kAbs = 2.45 * (1 - 0.58 * gutPF);
+    // Protein/fat + food order slows gastric emptying & blunts peak/reactive crash
+    const kAbs = 2.45 * (1 - 0.58 * gutPF) * (0.6 + 0.4 * activeOrderMod) * activeSpeedMod;
     const absFlux = gutGL * kAbs;
     gutGL = Math.max(0, gutGL - absFlux * dtHours);
+    if (gutGL < 2) {
+      activeOrderMod = 1.0;
+      activeSpeedMod = 1.0;
+    }
 
     // Master plan Eq. 1: S_gluc * k_abs(PF) * GL_gut - k_clear * S_ins(age) * Insulin * (G - G_base)
-    const glucoseRiseRate = cal.glucoseSensitivity * absFlux * 1.45;
+    const glucoseRiseRate = cal.glucoseSensitivity * absFlux * 1.45 * (0.55 + 0.45 * activeOrderMod);
     const insulinDrive =
       Math.max(0, glucose - (GLUCOSE_BASELINE - 2)) * 0.22 +
       absFlux * (1 - 0.45 * gutPF) * 0.095;
@@ -656,6 +727,69 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
     const effectiveNeck = clamp(inputNeck + postureCollapseDeg - movePulse * 6, 0, 60);
     const effectiveSlouch = clamp(inputSlouch + slouchCollapse - movePulse * 0.14, 0, 1);
 
+    // --- 4B. v2.0 Posture × Digestion: Intra-Abdominal Pressure, GERD, Diaphragm, Respiration, HRV, Facial Flush ---
+    const fastPenalty = speedStressPool * 14 + (activeSpeedMod > 1.05 ? 6 : activeSpeedMod < 0.95 ? -5 : 0);
+    const intraAbdominalPressure = clamp(
+      effectiveSlouch * 44 +
+        stomachFillPct * 0.36 +
+        abdominalBloatingPct * 0.24 +
+        fastPenalty,
+      5,
+      100,
+    );
+
+    const gerdGate = stomachFillPct > 18 ? clamp((stomachFillPct - 12) / 52, 0.2, 1.0) : 0.1;
+    const gerdRefluxRisk = clamp(
+      gerdGate *
+        (intraAbdominalPressure * 0.56 +
+          acidPool * 0.34 +
+          spicePool * 24 +
+          stomachFat * 18 +
+          clamp(alcoholPool * 0.8, 0, 18) +
+          (activeSpeedMod > 1.05 ? 12 : activeSpeedMod < 0.95 ? -8 : 0)),
+      0,
+      100,
+    );
+
+    const diaphragmExcursionPct = clamp(
+      100 -
+        stomachFillPct * 0.22 -
+        intraAbdominalPressure * 0.24 -
+        effectiveSlouch * 12 +
+        movePulse * 8,
+      42,
+      100,
+    );
+
+    const respiratoryRateBpm = clamp(
+      13.2 +
+        (sympathetic - 30) * 0.095 +
+        (100 - diaphragmExcursionPct) * 0.085 +
+        alcoholPool * 0.06 +
+        movePulse * 3.5 -
+        (isSleeping ? 2.2 : 0),
+      10,
+      24,
+    );
+
+    const hrvMs = clamp(
+      68 * sleepQuality +
+        18 -
+        (sympathetic - 28) * 0.55 -
+        alcoholPool * 0.85 -
+        stomachFillPct * 0.14 -
+        (cortisol - 30) * 0.22 +
+        movePulse * 4,
+      18,
+      95,
+    );
+
+    const facialFlushPct = clamp(
+      alcoholPool * 2.4 + spicePool * 42 + Math.max(0, bodyTempDeltaC - 0.1) * 45,
+      0,
+      100,
+    );
+
     // --- 5. Biomechanics: Cervical, Trapezius, Lumbar Load ---
     const headWeightKg = computeEffectiveHeadWeightKg(effectiveNeck, profile.weightKg);
 
@@ -701,7 +835,17 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
       ? 0
       : clamp(arousalFocus * (1 - distractionPenalty) + movePulse * 6, 0, 100);
 
-    // Cascade diagnostic logging (existing + visceral organ triggers)
+    // Cascade diagnostic logging (existing + visceral organ + GERD triggers)
+    if (!loggedGerdAlert && gerdRefluxRisk >= 62) {
+      loggedGerdAlert = true;
+      cascadeLogs.push({
+        timeMin,
+        clockLabel: formatSimTime(timeMin),
+        severity: 'critical',
+        domainChain: '구부정한 자세 + 위 팽만 → 복압 상승 · 위식도 역류 위험',
+        message: `복압(${Math.round(intraAbdominalPressure)})이 올라가 위식도 역류 위험이 ${Math.round(gerdRefluxRisk)}%에 도달했습니다. 상체를 세우고 천천히 호흡하세요.`,
+      });
+    }
     if (!loggedGlucoseSpike && glucose >= 145) {
       loggedGlucoseSpike = true;
       cascadeLogs.push({
@@ -810,6 +954,8 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
     if (gallbladderState > peakGallbladderContraction) peakGallbladderContraction = gallbladderState;
     if (kidneyLoadState > peakKidneyLoad) peakKidneyLoad = kidneyLoadState;
     if (abdominalBloatingPct > peakBloatingPct) peakBloatingPct = abdominalBloatingPct;
+    if (gerdRefluxRisk > peakGerdRisk) peakGerdRisk = gerdRefluxRisk;
+    if (hrvMs < minHrvMs) minHrvMs = hrvMs;
 
     if (!isSleeping) {
       sumFocusAwake += focusScore;
@@ -863,6 +1009,12 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
         kidneyFiltrationLoad: Math.round(kidneyLoadState * 10) / 10,
         bodyTempDeltaC: Math.round(bodyTempDeltaC * 100) / 100,
         abdominalBloatingPct: Math.round(abdominalBloatingPct * 10) / 10,
+        intraAbdominalPressure: Math.round(intraAbdominalPressure * 10) / 10,
+        gerdRefluxRisk: Math.round(gerdRefluxRisk * 10) / 10,
+        respiratoryRateBpm: Math.round(respiratoryRateBpm * 10) / 10,
+        diaphragmExcursionPct: Math.round(diaphragmExcursionPct * 10) / 10,
+        hrvMs: Math.round(hrvMs),
+        facialFlushPct: Math.round(facialFlushPct * 10) / 10,
         bolusStage,
         bolusProgress: Math.round(bolusProgress * 100) / 100,
       },
@@ -953,6 +1105,8 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
       peakGallbladderContraction: Math.round(peakGallbladderContraction),
       peakKidneyLoad: Math.round(peakKidneyLoad),
       peakBloatingPct: Math.round(peakBloatingPct),
+      peakGerdRisk: Math.round(peakGerdRisk),
+      minHrvMs: Math.round(minHrvMs),
       computeTimeMs: Math.round((tEnd - tStart) * 100) / 100,
     },
     calibration: cal,

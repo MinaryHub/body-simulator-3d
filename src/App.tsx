@@ -1,10 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { GitCompare, ShieldAlert } from 'lucide-react';
+import {
+  ChevronDown,
+  ChevronUp,
+  GitCompare,
+  Pause,
+  Play,
+  ShieldAlert,
+} from 'lucide-react';
 import { BioCharts } from './components/charts/BioCharts';
-import { FoodLabPanel } from './components/food/FoodLabPanel';
-import { ProfilePanel } from './components/profile/ProfilePanel';
+import { LeftStudioPanel } from './components/controls/LeftStudioPanel';
+import { OrganInspector } from './components/inspector/OrganInspector';
 import { TimelineEditor } from './components/timeline/TimelineEditor';
 import { HumanBody3D } from './components/viewport/HumanBody3D';
+import { formatSimTime } from './engine/calibrator';
 import { createMealEventFromFood, FOOD_PRESET_MAP } from './engine/foodCatalog';
 import { cloneScenario, DEFAULT_USER_PROFILE, SCENARIO_PRESETS } from './engine/presets';
 import { computeInstantPoseLoads, runSimulation, STEP_MINUTES } from './engine/simulator';
@@ -12,7 +20,11 @@ import type {
   BodyLayerMode,
   BodyPostureMode,
   CameraPreset,
+  EatingSpeed,
+  FoodOrder,
   FoodPresetId,
+  InspectableOrganId,
+  LeftPanelTab,
   LivePoseOverride,
   ScenarioConfig,
   UserProfile,
@@ -27,12 +39,15 @@ export function App() {
     cloneScenario(SCENARIO_PRESETS[0]),
   );
 
-  // Start at 12:45 (405 min since 06:00, 30m after lunch) in Organs X-Ray Front view
-  // so users immediately experience animated 3D stomach, heart, liver, gallbladder, pancreas & intestines!
+  // Start at 12:45 (30m post-lunch) in unobstructed standing organs X-ray Fresnel view
   const [currentTimeMin, setCurrentTimeMin] = useState<number>(405);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [speed, setSpeed] = useState<number>(30);
   const autoStopAtRef = useRef<number | null>(null);
+
+  const [leftTab, setLeftTab] = useState<LeftPanelTab>('food');
+  const [selectedOrgan, setSelectedOrgan] = useState<InspectableOrganId | null>(null);
+  const [drawerOpen, setDrawerOpen] = useState<boolean>(false);
 
   const [compareEnabled, setCompareEnabled] = useState<boolean>(true);
   const compareScenario = useMemo<ScenarioConfig>(() => {
@@ -55,7 +70,6 @@ export function App() {
   const simA = useMemo(() => runSimulation(profile, scenario), [profile, scenario]);
   const simB = useMemo(() => runSimulation(profile, compareScenario), [profile, compareScenario]);
 
-  // Determine active lunch food preset for highlighting in FoodLabPanel
   const activeLunchMeal = useMemo(() => {
     const meals = scenario.events
       .filter((e) => e.type === 'meal')
@@ -63,7 +77,6 @@ export function App() {
     return meals[0];
   }, [scenario.events]);
 
-  // Playback timer (supports bounded 6h post-meal auto replay)
   useEffect(() => {
     if (!isPlaying) return;
     const interval = window.setInterval(() => {
@@ -109,6 +122,21 @@ export function App() {
     setLivePose((prev) => ({ ...prev, enabled: false }));
   };
 
+  const patchLunchMeal = (patch: { foodOrder?: FoodOrder; eatingSpeed?: EatingSpeed }) => {
+    setScenario((prev) => {
+      const targetLunch = prev.events
+        .filter((e) => e.type === 'meal')
+        .sort((a, b) => Math.abs(a.timeMin - LUNCH_TIME_MIN) - Math.abs(b.timeMin - LUNCH_TIME_MIN))[0];
+      if (!targetLunch) return prev;
+      return {
+        ...prev,
+        events: prev.events.map((ev) =>
+          ev.id === targetLunch.id ? { ...ev, ...patch } : ev,
+        ),
+      };
+    });
+  };
+
   const handleSelectFood = (presetId: FoodPresetId) => {
     const preset = FOOD_PRESET_MAP[presetId];
     autoStopAtRef.current = null;
@@ -120,7 +148,11 @@ export function App() {
         (e) => e.type === 'meal' && Math.abs(e.timeMin - LUNCH_TIME_MIN) <= 60,
       );
       const lunchTime = targetLunch ? targetLunch.timeMin : LUNCH_TIME_MIN;
-      const newMeal = createMealEventFromFood(presetId, lunchTime, targetLunch?.id ?? 'lab-meal-main');
+      const newMeal = {
+        ...createMealEventFromFood(presetId, lunchTime, targetLunch?.id ?? 'lab-meal-main'),
+        foodOrder: targetLunch?.foodOrder ?? 'balanced',
+        eatingSpeed: targetLunch?.eatingSpeed ?? 'normal',
+      };
 
       const filtered = prev.events.filter(
         (e) => e.id !== targetLunch?.id && e.id !== 'lab-paired-water',
@@ -139,15 +171,16 @@ export function App() {
       return { ...prev, events: nextEvents };
     });
 
-    // Jump to ~30 min post-meal when stomach/gallbladder/liver/blood flow activity surges
     setCurrentTimeMin((activeLunchMeal?.timeMin ?? LUNCH_TIME_MIN) + 30);
     setLayerMode('organs');
+    setSelectedOrgan(null);
     setCameraPreset('organsFront');
   };
 
   const handleReplayPostMeal = () => {
     const mealStart = activeLunchMeal?.timeMin ?? LUNCH_TIME_MIN;
     setLivePose((prev) => ({ ...prev, enabled: false }));
+    setSelectedOrgan(null);
     setLayerMode('organs');
     setCameraPreset('organsFront');
     setSpeed(30);
@@ -156,14 +189,22 @@ export function App() {
     setIsPlaying(true);
   };
 
+  const handleSelectOrgan = (id: InspectableOrganId | null) => {
+    setSelectedOrgan(id);
+    if (id === 'cervical_spine') {
+      setLayerMode((prev) => (prev === 'organs' ? 'dual' : prev));
+    }
+  };
+
   return (
-    <div className="app-shell">
+    <div className="studio-shell">
+      {/* Compact Top Header */}
       <header className="top-bar">
         <div className="brand">
           <div className="brand-mark" aria-hidden="true" />
           <div>
             <h1>3D 인체 생체 상태 디지털 트윈</h1>
-            <span className="brand-sub">자세 · 심리 · 음식 · 장기 운동 교차 피드백 시뮬레이터 v1.2</span>
+            <span className="brand-sub">v2.0 · 스튜디오 콕핏 · 실시간 장기·혈류·자세 시뮬레이터</span>
           </div>
         </div>
 
@@ -194,16 +235,23 @@ export function App() {
           </button>
           <span className="medical-badge" title="의학적 진단 도구가 아닌 시뮬레이션 참고용 모델입니다">
             <ShieldAlert size={13} />
-            참고용 모델
+            참고용
           </span>
         </div>
       </header>
 
-      <main className="workspace-grid">
-        <ProfilePanel
-          profile={profile}
-          calibration={simA.calibration}
-          sleepQualityPrev={scenario.sleepQualityPrev}
+      {/* 3-Column Fixed Studio Workspace */}
+      <main className="studio-main">
+        <LeftStudioPanel
+          activeTab={leftTab}
+          onTabChange={setLeftTab}
+          activeFoodId={activeLunchMeal?.foodPresetId}
+          activeFoodOrder={activeLunchMeal?.foodOrder ?? 'balanced'}
+          activeEatingSpeed={activeLunchMeal?.eatingSpeed ?? 'normal'}
+          onSelectFood={handleSelectFood}
+          onFoodOrderChange={(order) => patchLunchMeal({ foodOrder: order })}
+          onEatingSpeedChange={(spd) => patchLunchMeal({ eatingSpeed: spd })}
+          onReplayPostMeal={handleReplayPostMeal}
           livePose={
             livePose.enabled
               ? livePose
@@ -215,17 +263,21 @@ export function App() {
                   stressLevel: timelineStep.activeStress,
                 }
           }
-          onProfileChange={setProfile}
-          onSleepQualityChange={(v) =>
-            setScenario((prev) => ({ ...prev, sleepQualityPrev: v }))
-          }
+          organs={activeStep.organs}
           onLivePoseChange={(next) => {
             if (next.enabled) setIsPlaying(false);
             setLivePose(next);
           }}
+          profile={profile}
+          calibration={simA.calibration}
+          sleepQualityPrev={scenario.sleepQualityPrev}
+          onProfileChange={setProfile}
+          onSleepQualityChange={(v) =>
+            setScenario((prev) => ({ ...prev, sleepQualityPrev: v }))
+          }
         />
 
-        <div className="main-stage">
+        <div className="studio-center">
           <HumanBody3D
             profile={profile}
             calibration={simA.calibration}
@@ -234,57 +286,181 @@ export function App() {
             layerMode={layerMode}
             postureMode={postureMode}
             isLiveOverride={livePose.enabled}
+            selectedOrgan={selectedOrgan}
+            onSelectOrgan={handleSelectOrgan}
             onCameraPresetChange={setCameraPreset}
             onLayerModeChange={setLayerMode}
             onPostureModeChange={setPostureMode}
           />
-
-          <FoodLabPanel
-            organs={activeStep.organs}
-            activeFoodId={activeLunchMeal?.foodPresetId}
-            onSelectFood={handleSelectFood}
-            onReplayPostMeal={handleReplayPostMeal}
-          />
-
-          <TimelineEditor
-            events={scenario.events}
-            currentTimeMin={currentTimeMin}
-            isPlaying={isPlaying}
-            speed={speed}
-            compareEnabled={compareEnabled}
-            compareLabel={compareScenario.name}
-            summaryA={simA.summary}
-            summaryB={simB.summary}
-            onTimeChange={(min) => {
-              autoStopAtRef.current = null;
-              setLivePose((prev) => (prev.enabled ? { ...prev, enabled: false } : prev));
-              setCurrentTimeMin(min);
-            }}
-            onTogglePlay={() => {
-              autoStopAtRef.current = null;
-              setLivePose((prev) => (prev.enabled ? { ...prev, enabled: false } : prev));
-              setIsPlaying((p) => !p);
-            }}
-            onSpeedChange={setSpeed}
-            onEventsChange={(events) => setScenario((prev) => ({ ...prev, events }))}
-          />
-
-          <BioCharts
-            stepsA={simA.steps}
-            stepsB={simB.steps}
-            compareEnabled={compareEnabled}
-            compareLabel={compareScenario.name}
-            currentTimeMin={currentTimeMin}
-            cascadeLogs={simA.cascadeLogs}
-            longTerm={simA.longTerm}
-            onSelectTime={(min) => {
-              autoStopAtRef.current = null;
-              setLivePose((prev) => (prev.enabled ? { ...prev, enabled: false } : prev));
-              setCurrentTimeMin(min);
-            }}
-          />
         </div>
+
+        <OrganInspector
+          step={activeStep}
+          selectedOrgan={selectedOrgan}
+          cascadeLogs={simA.cascadeLogs}
+          longTerm={simA.longTerm}
+          onSelectOrgan={handleSelectOrgan}
+          onSelectTime={(min) => {
+            autoStopAtRef.current = null;
+            setLivePose((prev) => (prev.enabled ? { ...prev, enabled: false } : prev));
+            setCurrentTimeMin(min);
+          }}
+        />
       </main>
+
+      {/* Slide-Up Analytics & Event Editor Drawer */}
+      {drawerOpen && (
+        <div className="analytics-drawer" aria-label="24시간 차트 및 이벤트 편집 드로어">
+          <div className="drawer-inner">
+            <TimelineEditor
+              events={scenario.events}
+              currentTimeMin={currentTimeMin}
+              isPlaying={isPlaying}
+              speed={speed}
+              compareEnabled={compareEnabled}
+              compareLabel={compareScenario.name}
+              summaryA={simA.summary}
+              summaryB={simB.summary}
+              onTimeChange={(min) => {
+                autoStopAtRef.current = null;
+                setLivePose((prev) => (prev.enabled ? { ...prev, enabled: false } : prev));
+                setCurrentTimeMin(min);
+              }}
+              onTogglePlay={() => {
+                autoStopAtRef.current = null;
+                setLivePose((prev) => (prev.enabled ? { ...prev, enabled: false } : prev));
+                setIsPlaying((p) => !p);
+              }}
+              onSpeedChange={setSpeed}
+              onEventsChange={(events) => setScenario((prev) => ({ ...prev, events }))}
+            />
+            <BioCharts
+              stepsA={simA.steps}
+              stepsB={simB.steps}
+              compareEnabled={compareEnabled}
+              compareLabel={compareScenario.name}
+              currentTimeMin={currentTimeMin}
+              cascadeLogs={simA.cascadeLogs}
+              longTerm={simA.longTerm}
+              onSelectTime={(min) => {
+                autoStopAtRef.current = null;
+                setLivePose((prev) => (prev.enabled ? { ...prev, enabled: false } : prev));
+                setCurrentTimeMin(min);
+              }}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Fixed Bottom Compact Timeline Dock */}
+      <footer className="timeline-dock" aria-label="고정 타임라인 컨트롤 독">
+        <button
+          id="dock-play-pause"
+          type="button"
+          className="btn-play"
+          onClick={() => {
+            autoStopAtRef.current = null;
+            setLivePose((prev) => (prev.enabled ? { ...prev, enabled: false } : prev));
+            setIsPlaying((p) => !p);
+          }}
+          aria-label={isPlaying ? '일시정지' : '재생'}
+        >
+          {isPlaying ? <Pause size={15} /> : <Play size={15} />}
+        </button>
+
+        <div className="dock-clock">
+          <span className="tabular dock-time">{formatSimTime(currentTimeMin)}</span>
+          <span className="dock-meta tabular">{simA.summary.computeTimeMs.toFixed(1)}ms</span>
+        </div>
+
+        <div className="segmented speed-seg" role="group" aria-label="재생 배속">
+          {[1, 30, 120].map((sp) => (
+            <button
+              key={sp}
+              id={`dock-speed-${sp}`}
+              type="button"
+              className={speed === sp ? 'is-active' : ''}
+              onClick={() => setSpeed(sp)}
+            >
+              {sp}x
+            </button>
+          ))}
+        </div>
+
+        <div className="dock-scrubber">
+          {/* Subtle event markers along the 24h track */}
+          <div className="dock-markers" aria-hidden="true">
+            {scenario.events
+              .filter((e) => e.type === 'meal' || e.type === 'caffeine')
+              .map((e) => (
+                <span
+                  key={e.id}
+                  className={`dock-dot ${e.type === 'meal' ? 'is-meal' : 'is-caf'}`}
+                  style={{ left: `${(e.timeMin / 1440) * 100}%` }}
+                  title={`${formatSimTime(e.timeMin)} ${e.label}`}
+                />
+              ))}
+          </div>
+          <input
+            id="dock-timeline-scrubber"
+            type="range"
+            min={0}
+            max={1440}
+            step={5}
+            value={currentTimeMin}
+            onChange={(e) => {
+              autoStopAtRef.current = null;
+              setLivePose((prev) => (prev.enabled ? { ...prev, enabled: false } : prev));
+              setCurrentTimeMin(Number(e.target.value));
+            }}
+            aria-label="24시간 타임라인 스크러버"
+          />
+          <div className="dock-ticks tabular">
+            <span>06:00</span>
+            <span>12:00</span>
+            <span>18:00</span>
+            <span>00:00</span>
+            <span>06:00</span>
+          </div>
+        </div>
+
+        {compareEnabled && (
+          <div className="dock-delta tabular" title={`기준안(${compareScenario.name}) 대비`}>
+            <span>
+              집중{' '}
+              <strong
+                className={
+                  simA.summary.avgFocusScore >= simB.summary.avgFocusScore ? 'delta-good' : 'delta-bad'
+                }
+              >
+                {simA.summary.avgFocusScore - simB.summary.avgFocusScore >= 0 ? '+' : ''}
+                {simA.summary.avgFocusScore - simB.summary.avgFocusScore}
+              </strong>
+            </span>
+            <span>
+              역류{' '}
+              <strong
+                className={
+                  simA.summary.peakGerdRisk <= simB.summary.peakGerdRisk ? 'delta-good' : 'delta-bad'
+                }
+              >
+                {simA.summary.peakGerdRisk - simB.summary.peakGerdRisk >= 0 ? '+' : ''}
+                {simA.summary.peakGerdRisk - simB.summary.peakGerdRisk}
+              </strong>
+            </span>
+          </div>
+        )}
+
+        <button
+          id="btn-toggle-drawer"
+          type="button"
+          className={`btn-drawer-toggle ${drawerOpen ? 'is-open' : ''}`}
+          onClick={() => setDrawerOpen((o) => !o)}
+        >
+          <span>차트 · 이벤트 편집</span>
+          {drawerOpen ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
+        </button>
+      </footer>
     </div>
   );
 }

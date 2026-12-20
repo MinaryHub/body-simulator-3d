@@ -65,6 +65,23 @@ export type TimelineEventType =
   | 'movement'
   | 'stress';
 
+export type FoodOrder = 'veggies_protein_first' | 'balanced' | 'carbs_first';
+export type EatingSpeed = 'slow' | 'normal' | 'fast';
+
+export type InspectableOrganId =
+  | 'heart'
+  | 'lungs'
+  | 'stomach'
+  | 'liver'
+  | 'gallbladder'
+  | 'pancreas'
+  | 'small_intestine'
+  | 'colon'
+  | 'kidneys'
+  | 'cervical_spine';
+
+export type LeftPanelTab = 'food' | 'posture' | 'profile';
+
 export interface TimelineEvent {
   id: string;
   type: TimelineEventType;
@@ -81,6 +98,8 @@ export interface TimelineEvent {
   stressLevel?: number; // 0.0 ~ 1.0
   // Metabolic / food domain
   foodPresetId?: FoodPresetId;
+  foodOrder?: FoodOrder;
+  eatingSpeed?: EatingSpeed;
   mealGlycemicLoad?: number; // 0 ~ 100
   mealProteinFat?: number; // 0.0 ~ 1.0
   mealVolumeG?: number; // 100 ~ 900 g
@@ -120,6 +139,13 @@ export interface OrganMetricsState {
   kidneyFiltrationLoad: number; // 0 ~ 100
   bodyTempDeltaC: number; // -0.2 ~ 0.8 °C
   abdominalBloatingPct: number; // 0 ~ 100
+  // v2.0 advanced posture × digestion & cardiopulmonary metrics
+  intraAbdominalPressure: number; // 0 ~ 100
+  gerdRefluxRisk: number; // 0 ~ 100
+  respiratoryRateBpm: number; // 10 ~ 24
+  diaphragmExcursionPct: number; // 40 ~ 100%
+  hrvMs: number; // 18 ~ 95 ms (RMSSD estimate)
+  facialFlushPct: number; // 0 ~ 100%
   bolusStage: BolusStage;
   bolusProgress: number; // 0 ~ 1
 }
@@ -195,6 +221,8 @@ export interface SimulationSummary {
   peakGallbladderContraction: number;
   peakKidneyLoad: number;
   peakBloatingPct: number;
+  peakGerdRisk: number;
+  minHrvMs: number;
   computeTimeMs: number;
 }
 
