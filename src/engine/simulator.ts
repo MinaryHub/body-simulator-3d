@@ -1,6 +1,7 @@
 import { calibrateProfile, clamp, formatSimTime } from './calibrator';
 import type {
   BioStepState,
+  BolusStage,
   CascadeLogItem,
   LongTermProjection,
   ScenarioConfig,
@@ -22,14 +23,13 @@ export function computeEffectiveHeadWeightKg(neckAngleDeg: number, weightKg = 70
   const angle = clamp(neckAngleDeg, 0, 60);
   const headMassRatio = clamp(weightKg / 70, 0.72, 1.38);
   const baseLoad = 4.9 + 0.54 * angle - 0.0028 * angle * angle;
-  // Blend lightly with body weight since skull mass varies less than total mass
   const scaled = baseLoad * (0.78 + 0.22 * headMassRatio);
   return Math.round(scaled * 10) / 10;
 }
 
 /**
- * Computes instantaneous biomechanical load targets given live pose/stress sliders,
- * useful for instant 3D pose preview outside the timeline replay.
+ * Computes instantaneous biomechanical & neuro-visceral targets given live pose/stress sliders,
+ * useful for instant 3D pose preview outside timeline replay.
  */
 export function computeInstantPoseLoads(
   baseStep: BioStepState,
@@ -71,6 +71,20 @@ export function computeInstantPoseLoads(
   const pelvicTiltDeg = clamp(7 + clampedSlouch * 14 - clampedMove * 3, 4, 24);
   const headWeightKg = computeEffectiveHeadWeightKg(clampedNeck, weightKg);
 
+  // Reflect acute stress/movement onto heart rate & gut motility (brain-gut axis)
+  const stressDiff = clampedStress - baseStep.activeStress;
+  const moveDiff = clampedMove - baseStep.movementPulse;
+  const heartRateBpm = clamp(
+    baseStep.organs.heartRateBpm + stressDiff * 18 + moveDiff * 14,
+    52,
+    125,
+  );
+  const smallIntestinePeristalsis = clamp(
+    baseStep.organs.smallIntestinePeristalsis - stressDiff * 24 + moveDiff * 18,
+    5,
+    100,
+  );
+
   return {
     ...baseStep,
     inputNeckAngleDeg: clampedNeck,
@@ -87,6 +101,11 @@ export function computeInstantPoseLoads(
     trapeziusLoad: Math.round(trapeziusLoad * 10) / 10,
     lumbarLoad: Math.round(lumbarLoad * 10) / 10,
     pelvicTiltDeg: Math.round(pelvicTiltDeg * 10) / 10,
+    organs: {
+      ...baseStep.organs,
+      heartRateBpm: Math.round(heartRateBpm),
+      smallIntestinePeristalsis: Math.round(smallIntestinePeristalsis * 10) / 10,
+    },
   };
 }
 
@@ -95,9 +114,17 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
   const cal = calibrateProfile(profile);
   const dtHours = STEP_MINUTES / 60;
 
-  // Pre-index events onto the 5-min step grid for O(N) performance (< 1ms)
+  // Pre-index events onto the 5-min step grid for O(N) performance (< 1.5ms)
   const mealInGL = new Float64Array(STEP_COUNT);
   const mealInPFWeighted = new Float64Array(STEP_COUNT);
+  const mealVolArr = new Float64Array(STEP_COUNT);
+  const mealFatWeightedArr = new Float64Array(STEP_COUNT);
+  const mealProtArr = new Float64Array(STEP_COUNT);
+  const mealFiberArr = new Float64Array(STEP_COUNT);
+  const mealSodiumArr = new Float64Array(STEP_COUNT);
+  const mealSpiceArr = new Float64Array(STEP_COUNT);
+  const mealAlcoholArr = new Float64Array(STEP_COUNT);
+
   const caffeineInMg = new Float64Array(STEP_COUNT);
   const waterInMl = new Float64Array(STEP_COUNT);
 
@@ -107,7 +134,6 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
   const movementPulseArr = new Float64Array(STEP_COUNT);
   const stressLevelArr = new Float64Array(STEP_COUNT);
 
-  // Default relaxed posture when no posture window is active
   postureNeckTarget.fill(10);
   postureSlouchTarget.fill(0.18);
 
@@ -118,27 +144,39 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
     const startIdx = clamp(Math.floor(ev.timeMin / STEP_MINUTES), 0, STEP_COUNT - 1);
     const durSteps = Math.max(1, Math.round((ev.durationMin || 15) / STEP_MINUTES));
     const endIdx = clamp(startIdx + durSteps - 1, startIdx, STEP_COUNT - 1);
+    const n = endIdx - startIdx + 1;
 
     if (ev.type === 'meal') {
       const gl = clamp(ev.mealGlycemicLoad ?? 0, 0, 100);
       const pf = clamp(ev.mealProteinFat ?? 0.35, 0, 1);
-      // Distribute intake smoothly across the meal event steps
-      const n = endIdx - startIdx + 1;
+      const vol = clamp(ev.mealVolumeG ?? 480, 100, 900);
+      const fatRatio = clamp(ev.mealFatRatio ?? pf * 0.7, 0, 1);
+      const protG = clamp(ev.mealProteinG ?? Math.round(pf * 40), 0, 70);
+      const fiberG = clamp(ev.mealFiberG ?? 4, 0, 25);
+      const sodiumMg = clamp(ev.mealSodiumMg ?? 750, 0, 2500);
+      const spice = clamp(ev.mealSpiciness ?? 0, 0, 1);
+      const alcoholG = clamp(ev.mealAlcoholG ?? 0, 0, 60);
+
       for (let i = startIdx; i <= endIdx; i++) {
         mealInGL[i] += gl / n;
         mealInPFWeighted[i] += (gl / n) * pf;
+        mealVolArr[i] += vol / n;
+        mealFatWeightedArr[i] += (vol / n) * fatRatio;
+        mealProtArr[i] += protG / n;
+        mealFiberArr[i] += fiberG / n;
+        mealSodiumArr[i] += sodiumMg / n;
+        mealSpiceArr[i] += spice / n;
+        mealAlcoholArr[i] += alcoholG / n;
       }
     } else if (ev.type === 'caffeine') {
       const mg = clamp(ev.caffeineMg ?? 0, 0, 400);
       totalCaffeineMg += mg;
-      const n = endIdx - startIdx + 1;
       for (let i = startIdx; i <= endIdx; i++) {
         caffeineInMg[i] += mg / n;
       }
     } else if (ev.type === 'water') {
       const ml = clamp(ev.waterMl ?? 0, 0, 1000);
       totalWaterMl += ml;
-      const n = endIdx - startIdx + 1;
       for (let i = startIdx; i <= endIdx; i++) {
         waterInMl[i] += ml / n;
       }
@@ -165,23 +203,44 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
 
   // Initial state variables
   const sleepQuality = clamp(scenario.sleepQualityPrev, 0, 1);
-  const sleepDebt = 1 - sleepQuality; // 0 (well-rested) -> 1 (exhausted)
+  const sleepDebt = 1 - sleepQuality;
 
   let gutGL = 0;
-  let gutPF = 0.35; // rolling weighted protein/fat buffer of active meal
+  let gutPF = 0.35;
   let glucose = GLUCOSE_BASELINE;
-  let insulin = 0; // delayed insulin action above fasting baseline
+  let insulin = 0;
   let caffeineGut = 0;
   let caffeinePlasma = 0;
-  let caffeineFastingStress = 0; // extra sympathetic surge from fasting high-dose caffeine
+  let caffeineFastingStress = 0;
   let hydration = clamp(70 + sleepQuality * 12, 40, 100);
 
   let sympathetic = clamp(28 + sleepDebt * 16, 15, 75);
-  let cortisol = clamp(32 + sleepDebt * 20, 15, 80); // natural morning baseline
+  let cortisol = clamp(32 + sleepDebt * 20, 15, 80);
 
   let cervicalLoad = clamp(8 + sleepDebt * 14, 5, 45);
   let trapeziusLoad = clamp(8 + sleepDebt * 12, 5, 45);
   let lumbarLoad = clamp(6 + sleepDebt * 10, 5, 40);
+
+  // Multi-compartment GI tract & visceral organ state variables
+  let esophagusMass = 0;
+  let stomachMass = 0;
+  let stomachFat = 0.25; // rolling weighted fat ratio in stomach
+  let stomachProtPool = 0;
+  let stomachFiber = 0;
+  let smallIntestineMass = 0;
+  let smallIntestineFat = 0;
+  let colonMass = 30; // basal morning colonic residue
+  let fiberPool = 1.5;
+
+  let spicePool = 0;
+  let alcoholPool = 0; // grams active in body/liver
+  let sodiumPool = 220; // mg excess sodium load
+  let gastrocolicReflex = 0;
+  let acidPool = 10;
+  let gallbladderState = 12;
+  let liverLoadState = 14;
+  let pancreasState = 12;
+  let kidneyLoadState = 14;
 
   let lastPeakGL = 0;
   let lastMealPF = 0.5;
@@ -195,6 +254,10 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
   let loggedPostureCollapse = false;
   let loggedCervicalAlert = false;
   let loggedStretchRelief = false;
+  let loggedFatAlcohol = false;
+  let loggedHighSodium = false;
+  let loggedSplanchnic = false;
+  let loggedFiberMotility = false;
   let stretchEventsSeen = 0;
 
   const steps: BioStepState[] = new Array(STEP_COUNT);
@@ -217,12 +280,24 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
   let highSpikeMinutes = 0;
   let dipMinutes = 0;
 
+  let peakHeartRateBpm = 62;
+  let peakStomachFillPct = 0;
+  let peakLiverLoad = 14;
+  let peakGallbladderContraction = 12;
+  let peakKidneyLoad = 14;
+  let peakBloatingPct = 0;
+
   for (let i = 0; i < STEP_COUNT; i++) {
     const timeMin = i * STEP_MINUTES;
     const isSleeping = timeMin >= SLEEP_START_MIN;
+    const stressInput = isSleeping ? 0.04 : stressLevelArr[i];
+    const movePulse = isSleeping ? 0 : movementPulseArr[i];
 
     // --- 1. Metabolic: Meal -> gutGL -> Blood Glucose -> Delayed Insulin ---
     const incomingGL = mealInGL[i];
+    const incomingVol = mealVolArr[i];
+    const incomingWater = waterInMl[i];
+
     if (incomingGL > 0) {
       const incomingPF = mealInPFWeighted[i] / incomingGL;
       const totalGL = gutGL + incomingGL;
@@ -238,27 +313,21 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
     }
 
     // Protein/fat slows gastric emptying & blunts peak/reactive crash
-    const kAbs = 2.45 * (1 - 0.58 * gutPF); // per hour
-    const absFlux = gutGL * kAbs; // GL absorbed per hour
+    const kAbs = 2.45 * (1 - 0.58 * gutPF);
+    const absFlux = gutGL * kAbs;
     gutGL = Math.max(0, gutGL - absFlux * dtHours);
 
     // Master plan Eq. 1: S_gluc * k_abs(PF) * GL_gut - k_clear * S_ins(age) * Insulin * (G - G_base)
     const glucoseRiseRate = cal.glucoseSensitivity * absFlux * 1.45;
-
-    // Delayed insulin secretion rises sharply on rapid high-GL surge, clears slowly
     const insulinDrive =
       Math.max(0, glucose - (GLUCOSE_BASELINE - 2)) * 0.22 +
       absFlux * (1 - 0.45 * gutPF) * 0.095;
-    // Older/lower insulinSensitivity keeps insulin higher longer with weaker immediate clearance
     const insulinDecayRate = 0.92 * (0.72 + 0.28 * cal.insulinSensitivity);
     insulin = clamp(insulin + dtHours * (insulinDrive - insulinDecayRate * insulin), 0, 32);
 
-    // When insulin stays elevated after gutGL empties, it drives blood glucose below baseline (reactive dip)
     const effectiveClearance =
       0.088 * cal.insulinSensitivity * insulin * (glucose - (GLUCOSE_BASELINE - 26));
     const basalRecovery = 0.72 * (GLUCOSE_BASELINE - glucose);
-
-    // Add mild hepatic glucose release when sympathetic/cortisol surge
     const stressGlucosePush = Math.max(0, (cortisol - 50) * 0.12);
 
     glucose = clamp(
@@ -267,7 +336,6 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
       205,
     );
 
-    // Quantify reactive hypoglycemia / postprandial drowsiness (0~1)
     const rawDip = glucose < GLUCOSE_BASELINE - 1 ? (GLUCOSE_BASELINE - 1 - glucose) / 14 : 0;
     const highGLCrashWindow =
       lastPeakGL >= 55 && lastMealPF < 0.45 && minutesSinceHighGLPeak >= 50 && minutesSinceHighGLPeak <= 190
@@ -275,13 +343,82 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
         : 0;
     const postprandialDip = clamp(Math.max(rawDip, highGLCrashWindow), 0, 1);
 
+    // --- 1B. Multi-Compartment Organ Transit & Motility ---
+    if (incomingVol > 0) {
+      const incomingFatRatio = mealFatWeightedArr[i] / incomingVol;
+      esophagusMass = Math.min(260, esophagusMass + incomingVol);
+      const nextStomachTotal = stomachMass + incomingVol;
+      stomachFat =
+        nextStomachTotal > 0
+          ? (stomachFat * stomachMass + incomingFatRatio * incomingVol) / nextStomachTotal
+          : incomingFatRatio;
+      stomachProtPool = clamp(stomachProtPool + mealProtArr[i], 0, 120);
+      stomachFiber = clamp(stomachFiber + mealFiberArr[i], 0, 40);
+      spicePool = clamp(spicePool + mealSpiceArr[i] * 0.9, 0, 1.8);
+      alcoholPool = clamp(alcoholPool + mealAlcoholArr[i], 0, 80);
+      sodiumPool = clamp(sodiumPool + mealSodiumArr[i], 0, 3200);
+      gastrocolicReflex = clamp(gastrocolicReflex + 0.55, 0, 1.2);
+    }
+
+    if (incomingWater >= 80 || caffeineInMg[i] >= 50) {
+      gastrocolicReflex = clamp(gastrocolicReflex + 0.25, 0, 1.2);
+    }
+
+    // Esophagus -> Stomach (fast bolus clearance)
+    const esoToStomach = esophagusMass * (1 - Math.exp(-8.5 * dtHours));
+    esophagusMass = Math.max(0, esophagusMass - esoToStomach);
+    stomachMass = clamp(stomachMass + esoToStomach, 0, 1100);
+
+    // Stomach -> Small Intestine (strongly delayed by high fat ratio, large volume, and acute stress)
+    const kGastric = clamp(
+      1.45 *
+        (1 - 0.68 * stomachFat) *
+        (1 - 0.18 * clamp(stomachMass / 650, 0, 1)) *
+        (1 - 0.25 * stressInput),
+      0.28,
+      1.55,
+    );
+    const gastricOutflow = stomachMass * (1 - Math.exp(-kGastric * dtHours));
+    stomachMass = Math.max(0, stomachMass - gastricOutflow);
+    stomachProtPool = Math.max(0, stomachProtPool - stomachProtPool * 0.5 * dtHours);
+
+    const fatOutflow = gastricOutflow * stomachFat;
+    const fiberTransfer = stomachFiber * (1 - Math.exp(-kGastric * 0.9 * dtHours));
+    stomachFiber = Math.max(0, stomachFiber - fiberTransfer);
+
+    // Small Intestine absorption/transit
+    smallIntestineMass = clamp(smallIntestineMass + gastricOutflow, 0, 850);
+    smallIntestineFat = clamp(smallIntestineFat + fatOutflow * 0.9, 0, 500);
+    const smallFatRatio =
+      smallIntestineMass > 1 ? clamp(smallIntestineFat / smallIntestineMass, 0, 1) : 0;
+
+    const kSmall = clamp(
+      0.75 * (1 - 0.22 * smallFatRatio) * (1 - 0.28 * stressInput) + movePulse * 0.18,
+      0.35,
+      1.15,
+    );
+    const smallOutflow = smallIntestineMass * (1 - Math.exp(-kSmall * dtHours));
+    smallIntestineMass = Math.max(0, smallIntestineMass - smallOutflow);
+    smallIntestineFat = Math.max(0, smallIntestineFat - smallIntestineFat * (1 - Math.exp(-kSmall * 1.1 * dtHours)));
+
+    // Colon residue & fiber pool
+    const residueFraction = clamp(0.28 + (fiberPool > 3 ? 0.18 : 0), 0.22, 0.52);
+    colonMass = clamp(colonMass + smallOutflow * residueFraction - colonMass * 0.08 * dtHours, 15, 520);
+    fiberPool = clamp(fiberPool + fiberTransfer - fiberPool * 0.16 * dtHours, 0, 32);
+
+    // Chemical/metabolic pools decay
+    spicePool = spicePool * Math.exp(-0.78 * dtHours);
+    // Alcohol clears near-zero-order ~7.5 g/h via liver ADH
+    alcoholPool = Math.max(0, alcoholPool - 7.5 * dtHours * (0.85 + 0.15 * (cal.volumeDistMult < 1 ? 1.1 : 1.0)));
+    sodiumPool = Math.max(150, (sodiumPool - 150) * Math.exp(-0.26 * dtHours) + 150);
+    gastrocolicReflex = gastrocolicReflex * Math.exp(-0.95 * dtHours);
+
     // --- 2. Caffeine kinetics & fasting hyper-arousal ---
     const incomingCaf = caffeineInMg[i];
     if (incomingCaf > 0) {
-      const isFasting = gutGL < 10;
+      const isFasting = gutGL < 10 && stomachMass < 80;
       caffeineGut = Math.min(600, caffeineGut + incomingCaf);
       if (isFasting) {
-        // Fasting high caffeine hits sympathetic & cortisol much harder
         caffeineFastingStress = Math.min(48, caffeineFastingStress + incomingCaf * 0.135);
         if (!loggedFastingCaf && incomingCaf >= 140) {
           loggedFastingCaf = true;
@@ -290,7 +427,7 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
             clockLabel: formatSimTime(timeMin),
             severity: incomingCaf >= 240 ? 'critical' : 'warn',
             domainChain: '공복 → 고카페인 → 코르티솔/교감신경 과각성',
-            message: `위장관 당 부하가 낮은 공복 상태에서 카페인 ${Math.round(totalCaffeineMg > 0 ? incomingCaf : 0)}mg 이상이 유입되어 과각성 위험이 커졌습니다.`,
+            message: `위장관 내용물이 적은 공복 상태에서 카페인 ${Math.round(incomingCaf)}mg이 유입되어 위산·교감신경 자극이 커졌습니다.`,
           });
         }
       }
@@ -303,12 +440,12 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
     caffeineFastingStress = caffeineFastingStress * Math.exp(-0.55 * dtHours);
 
     // Hydration dynamics
-    const waterGain = waterInMl[i] * 0.055 * cal.volumeDistMult;
-    const waterLoss = (isSleeping ? 1.1 : 2.1) * dtHours;
+    const waterGain = incomingWater * 0.055 * cal.volumeDistMult;
+    const alcoholDiuresis = alcoholPool > 5 ? 0.8 * dtHours : 0;
+    const waterLoss = (isSleeping ? 1.1 : 2.1) * dtHours + alcoholDiuresis;
     hydration = clamp(hydration + waterGain - waterLoss, 30, 100);
 
     // --- 3. Neuro-Psychological: Sympathetic, Cortisol, Drowsiness ---
-    const stressInput = isSleeping ? 0.04 : stressLevelArr[i];
     const circadianCortisol =
       18 * Math.exp(-Math.pow((timeMin - 90) / 220, 2)) + (isSleeping ? -14 : 0);
     const cortisolTarget = clamp(
@@ -333,22 +470,166 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
         painFeedback +
         sleepDebt * 10 -
         postprandialDip * 14 -
-        movementPulseArr[i] * 5,
+        movePulse * 5,
       10,
       100,
     );
     sympathetic = clamp(sympathetic + dtHours * 2.2 * (sympTarget - sympathetic), 8, 100);
 
-    // Drowsiness combines reactive hypoglycemia, sleep debt, and circadian afternoon dip (~14:30 = 510m)
+    // Derived organ readouts (smoothly coupled to pools & autonomic tone)
+    const stomachFillPct = clamp((stomachMass / 620) * 100, 0, 100);
+    const smallIntestineFillPct = clamp((smallIntestineMass / 440) * 100, 0, 100);
+    const colonFillPct = clamp((colonMass / 320) * 100, 0, 100);
+
+    const stomachMotilityTarget = clamp(
+      1.15 +
+        (stomachFillPct / 100) * 1.9 +
+        spicePool * 1.15 -
+        stomachFat * (stomachFillPct / 100) * 0.72 -
+        stressInput * 0.45 +
+        movePulse * 0.25,
+      0.55,
+      4.2,
+    );
+
+    const acidTarget = clamp(
+      12 +
+        stomachFillPct * 0.3 +
+        spicePool * 48 +
+        clamp(alcoholPool * 1.4, 0, 32) +
+        (caffeineFastingStress > 5 ? caffeineFastingStress * 0.65 : 0) +
+        stomachProtPool * 0.22 -
+        (incomingWater > 100 ? 12 : 0),
+      6,
+      100,
+    );
+    acidPool = clamp(acidPool + dtHours * 2.8 * (acidTarget - acidPool), 5, 100);
+
+    const gbTarget = clamp(
+      8 + smallFatRatio * 68 + clamp(fatOutflow * 0.55, 0, 34) + (stomachFillPct > 15 ? stomachFat * 32 : 0),
+      5,
+      100,
+    );
+    gallbladderState = clamp(gallbladderState + dtHours * 2.6 * (gbTarget - gallbladderState), 5, 100);
+
+    const liverTarget = clamp(
+      12 +
+        absFlux * 0.42 +
+        smallIntestineFat * 0.24 +
+        alcoholPool * 2.65 +
+        spicePool * 8,
+      8,
+      100,
+    );
+    liverLoadState = clamp(liverLoadState + dtHours * 2.0 * (liverTarget - liverLoadState), 8, 100);
+
+    const pancreasTarget = clamp(
+      10 + insulin * 3.1 + stomachProtPool * 0.45 + smallFatRatio * 18,
+      6,
+      100,
+    );
+    pancreasState = clamp(pancreasState + dtHours * 2.4 * (pancreasTarget - pancreasState), 6, 100);
+
+    const smallPeristalsis = clamp(
+      16 +
+        smallIntestineFillPct * 0.58 +
+        clamp(fiberPool * 2.1, 0, 20) +
+        spicePool * 16 +
+        movePulse * 18 -
+        Math.max(0, sympathetic - 65) * 0.72,
+      8,
+      100,
+    );
+
+    const colonMotility = clamp(
+      14 +
+        colonFillPct * 0.24 +
+        fiberPool * 3.4 +
+        (hydration - 50) * 0.35 +
+        gastrocolicReflex * 22 +
+        movePulse * 20 -
+        Math.max(0, sympathetic - 68) * 0.55,
+      8,
+      100,
+    );
+
+    const kidneyTarget = clamp(
+      14 +
+        ((sodiumPool - 150) / 1800) * 72 +
+        clamp(alcoholPool * 1.15, 0, 28) +
+        Math.max(0, 72 - hydration) * 0.65,
+      8,
+      100,
+    );
+    kidneyLoadState = clamp(kidneyLoadState + dtHours * 1.8 * (kidneyTarget - kidneyLoadState), 8, 100);
+
+    const splanchnicBloodFlowPct = clamp(
+      20 + stomachFillPct * 0.12 + smallIntestineFillPct * 0.11 + spicePool * 4.2 - movePulse * 3.5,
+      18,
+      42,
+    );
+
+    const heartRateBpm = clamp(
+      62 +
+        sleepDebt * 6 +
+        stomachFillPct * 0.11 +
+        smallIntestineFillPct * 0.07 +
+        (sympathetic - 30) * 0.36 +
+        alcoholPool * 0.35 +
+        spicePool * 7 +
+        movePulse * 14,
+      52,
+      125,
+    );
+
+    const bodyTempDeltaC = clamp(
+      (stomachProtPool / 120) * 0.34 +
+        (stomachFillPct / 100) * 0.14 +
+        spicePool * 0.28 +
+        clamp(alcoholPool * 0.008, 0, 0.22) +
+        movePulse * 0.12 -
+        (isSleeping ? 0.16 : 0),
+      -0.2,
+      0.8,
+    );
+
+    const abdominalBloatingPct = clamp(
+      stomachFillPct * 0.52 +
+        smallIntestineFillPct * 0.28 +
+        clamp((sodiumPool - 250) / 1800, 0, 1) * 26 +
+        clamp(colonFillPct * 0.18, 0, 18),
+      0,
+      100,
+    );
+
+    let bolusStage: BolusStage = 'idle';
+    let bolusProgress = 0;
+    if (esophagusMass > 15) {
+      bolusStage = 'esophagus';
+      bolusProgress = 0.08;
+    } else if (stomachFillPct >= 14 && stomachFillPct >= smallIntestineFillPct * 0.85) {
+      bolusStage = 'stomach';
+      bolusProgress = clamp(0.2 + (1 - stomachFillPct / 100) * 0.25, 0.2, 0.45);
+    } else if (smallIntestineFillPct >= 12) {
+      bolusStage = 'small_intestine';
+      bolusProgress = clamp(0.48 + (1 - smallIntestineFillPct / 100) * 0.28, 0.48, 0.76);
+    } else if (colonFillPct >= 18) {
+      bolusStage = 'colon';
+      bolusProgress = clamp(0.78 + (colonFillPct / 100) * 0.2, 0.78, 0.98);
+    }
+
+    // Drowsiness combines reactive hypoglycemia, splanchnic blood shift, sleep debt, and afternoon circadian dip
     const circadianAfternoon = isSleeping ? 0 : 12 * Math.exp(-Math.pow((timeMin - 510) / 130, 2));
+    const splanchnicDip = Math.max(0, splanchnicBloodFlowPct - 27) * 0.85;
     const drowsiness = isSleeping
       ? 92
       : clamp(
           postprandialDip * 68 +
+            splanchnicDip +
             sleepDebt * 32 +
             circadianAfternoon -
             clamp(cafEffect * 0.85, 0, 28) -
-            movementPulseArr[i] * 18,
+            movePulse * 18,
           0,
           100,
         );
@@ -356,7 +637,6 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
     // --- 4. Cross-domain Coupling: Drowsiness/Fatigue -> Posture Collapse ---
     const inputNeck = isSleeping ? 4 : postureNeckTarget[i];
     const inputSlouch = isSleeping ? 0.08 : postureSlouchTarget[i];
-    const movePulse = isSleeping ? 0 : movementPulseArr[i];
 
     const postureCollapseDeg =
       isSleeping || movePulse > 0.4
@@ -380,12 +660,10 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
     const headWeightKg = computeEffectiveHeadWeightKg(effectiveNeck, profile.weightKg);
 
     if (isSleeping) {
-      // Overnight musculoskeletal recovery scaled by age recovery multiplier
       cervicalLoad = clamp(cervicalLoad - dtHours * 9.5 * cal.recoveryMult, 4, 100);
       trapeziusLoad = clamp(trapeziusLoad - dtHours * 9.0 * cal.recoveryMult, 4, 100);
       lumbarLoad = clamp(lumbarLoad - dtHours * 8.5 * cal.recoveryMult, 4, 100);
     } else {
-      // Master plan Eq. 3: LoadFactor = (1 + 0.075 * neckAngleDeg) * (1 + 0.004 * S_symp)
       const loadFactor =
         (1 + 0.075 * effectiveNeck) * (1 + 0.004 * sympathetic) * cal.heightMomentMult;
       const seatedMult = postureActive[i] ? 1.0 : 0.45;
@@ -412,7 +690,7 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
 
     const pelvicTiltDeg = clamp(7 + effectiveSlouch * 15 - movePulse * 3.5, 4, 24);
 
-    // --- 6. Yerkes-Dodson Focus Score (Master plan Eq. 4) ---
+    // --- 6. Yerkes-Dodson Focus Score ---
     const arousalFocus = 100 * Math.exp(-Math.pow(sympathetic - 55, 2) / (2 * 25 * 25));
     const distractionPenalty =
       postprandialDip * 0.36 +
@@ -423,15 +701,15 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
       ? 0
       : clamp(arousalFocus * (1 - distractionPenalty) + movePulse * 6, 0, 100);
 
-    // Cascade diagnostic logging
+    // Cascade diagnostic logging (existing + visceral organ triggers)
     if (!loggedGlucoseSpike && glucose >= 145) {
       loggedGlucoseSpike = true;
       cascadeLogs.push({
         timeMin,
         clockLabel: formatSimTime(timeMin),
         severity: 'warn',
-        domainChain: '고탄수 식사 → 급격한 혈당 스파이크',
-        message: `혈당이 ${Math.round(glucose)} mg/dL까지 상승했습니다. 지연 인슐린 분비로 약 60~120분 뒤 식곤증이 발생할 수 있습니다.`,
+        domainChain: '고탄수 식사 → 췌장 인슐린 급분비',
+        message: `혈당이 ${Math.round(glucose)} mg/dL까지 상승했습니다. 약 60~120분 뒤 반응성 식곤증이 발생할 수 있습니다.`,
       });
     }
     if (!loggedReactiveDip && postprandialDip >= 0.45 && glucose < GLUCOSE_BASELINE - 3) {
@@ -442,6 +720,46 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
         severity: 'critical',
         domainChain: '혈당 급락(식곤증) → 자세 붕괴',
         message: `반응성 저혈당(${Math.round(glucose)} mg/dL)과 졸음으로 경추 전방 각도가 +${postureCollapseDeg.toFixed(1)}° 추가 붕괴되었습니다.`,
+      });
+    }
+    if (!loggedFatAlcohol && (gallbladderState >= 60 || liverLoadState >= 68)) {
+      loggedFatAlcohol = true;
+      cascadeLogs.push({
+        timeMin,
+        clockLabel: formatSimTime(timeMin),
+        severity: liverLoadState >= 75 ? 'critical' : 'warn',
+        domainChain: '고지방·알코올 → 담낭 수축 / 간 해독 부하',
+        message: `담낭 수축 ${Math.round(gallbladderState)}% · 간 대사 부하 ${Math.round(liverLoadState)}로 위 배출이 지연되고 있습니다.`,
+      });
+    }
+    if (!loggedHighSodium && kidneyLoadState >= 65) {
+      loggedHighSodium = true;
+      cascadeLogs.push({
+        timeMin,
+        clockLabel: formatSimTime(timeMin),
+        severity: 'warn',
+        domainChain: '고나트륨 식사 → 신장 여과·복부 팽만 상승',
+        message: `나트륨 삼투 부하로 신장 여과 지수가 ${Math.round(kidneyLoadState)}까지 상승해 체액 저류·팽만감이 커집니다.`,
+      });
+    }
+    if (!loggedSplanchnic && splanchnicBloodFlowPct >= 34) {
+      loggedSplanchnic = true;
+      cascadeLogs.push({
+        timeMin,
+        clockLabel: formatSimTime(timeMin),
+        severity: 'info',
+        domainChain: '소화 활성 → 내장 혈류 집중(식곤증 기여)',
+        message: `내장 혈류가 ${splanchnicBloodFlowPct.toFixed(1)}%까지 증가하며 심박수(${Math.round(heartRateBpm)} bpm)가 보상 상승했습니다.`,
+      });
+    }
+    if (!loggedFiberMotility && colonMotility >= 62) {
+      loggedFiberMotility = true;
+      cascadeLogs.push({
+        timeMin,
+        clockLabel: formatSimTime(timeMin),
+        severity: 'info',
+        domainChain: '고섬유·수분 → 대장 연동운동 촉진',
+        message: `식이섬유와 수분이 위결장 반사를 도와 대장 연동 지수(${Math.round(colonMotility)})가 활발해졌습니다.`,
       });
     }
     if (!loggedPostureCollapse && postureCollapseDeg >= 6 && !loggedReactiveDip) {
@@ -486,6 +804,13 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
     if (trapeziusLoad > peakTrapezius) peakTrapezius = trapeziusLoad;
     if (lumbarLoad > peakLumbar) peakLumbar = lumbarLoad;
     if (sympathetic > peakSymp) peakSymp = sympathetic;
+    if (heartRateBpm > peakHeartRateBpm) peakHeartRateBpm = heartRateBpm;
+    if (stomachFillPct > peakStomachFillPct) peakStomachFillPct = stomachFillPct;
+    if (liverLoadState > peakLiverLoad) peakLiverLoad = liverLoadState;
+    if (gallbladderState > peakGallbladderContraction) peakGallbladderContraction = gallbladderState;
+    if (kidneyLoadState > peakKidneyLoad) peakKidneyLoad = kidneyLoadState;
+    if (abdominalBloatingPct > peakBloatingPct) peakBloatingPct = abdominalBloatingPct;
+
     if (!isSleeping) {
       sumFocusAwake += focusScore;
       awakeCount++;
@@ -522,6 +847,25 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
       trapeziusLoad: Math.round(trapeziusLoad * 10) / 10,
       lumbarLoad: Math.round(lumbarLoad * 10) / 10,
       pelvicTiltDeg: Math.round(pelvicTiltDeg * 10) / 10,
+      organs: {
+        stomachFillPct: Math.round(stomachFillPct * 10) / 10,
+        stomachMotilityCpm: Math.round(stomachMotilityTarget * 100) / 100,
+        stomachAcidLoad: Math.round(acidPool * 10) / 10,
+        liverMetabolicLoad: Math.round(liverLoadState * 10) / 10,
+        gallbladderContraction: Math.round(gallbladderState * 10) / 10,
+        pancreasSecretion: Math.round(pancreasState * 10) / 10,
+        smallIntestineFillPct: Math.round(smallIntestineFillPct * 10) / 10,
+        smallIntestinePeristalsis: Math.round(smallPeristalsis * 10) / 10,
+        colonFillPct: Math.round(colonFillPct * 10) / 10,
+        colonMotility: Math.round(colonMotility * 10) / 10,
+        heartRateBpm: Math.round(heartRateBpm),
+        splanchnicBloodFlowPct: Math.round(splanchnicBloodFlowPct * 10) / 10,
+        kidneyFiltrationLoad: Math.round(kidneyLoadState * 10) / 10,
+        bodyTempDeltaC: Math.round(bodyTempDeltaC * 100) / 100,
+        abdominalBloatingPct: Math.round(abdominalBloatingPct * 10) / 10,
+        bolusStage,
+        bolusProgress: Math.round(bolusProgress * 100) / 100,
+      },
     };
   }
 
@@ -530,7 +874,6 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
   const avgNeck = awakeCount > 0 ? sumNeckEffective / awakeCount : 12;
   const avgSlouch = awakeCount > 0 ? sumSlouchEffective / awakeCount : 0.2;
 
-  // 30d / 90d structural adaptation projection
   const neckExcess = Math.max(0, avgNeck - 14);
   const sitHours = sumSittingMinutes / 60;
   const recoverPenalty = 1 / Math.max(0.55, cal.recoveryMult);
@@ -543,10 +886,24 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
     clamp(avgSlouch * 65 + (peakTrapezius / 100) * 35, 0, 100),
   );
   const metabolicStrainScore = Math.round(
-    clamp((highSpikeMinutes / 180) * 52 + (dipMinutes / 150) * 32 + (cal.glucoseSensitivity - 1) * 40, 0, 100),
+    clamp(
+      (highSpikeMinutes / 180) * 44 +
+        (dipMinutes / 150) * 26 +
+        (peakLiverLoad > 60 ? (peakLiverLoad - 60) * 0.45 : 0) +
+        (cal.glucoseSensitivity - 1) * 40,
+      0,
+      100,
+    ),
   );
   const recoveryDebtScore = Math.round(
-    clamp(sleepDebt * 48 + (peakCervical > 65 ? (peakCervical - 65) * 0.8 : 0) + (totalCaffeineMg > 350 ? 18 : 0), 0, 100),
+    clamp(
+      sleepDebt * 48 +
+        (peakCervical > 65 ? (peakCervical - 65) * 0.8 : 0) +
+        (totalCaffeineMg > 350 ? 18 : 0) +
+        (peakKidneyLoad > 70 ? 8 : 0),
+      0,
+      100,
+    ),
   );
 
   const longTerm: LongTermProjection = {
@@ -557,10 +914,10 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
     recoveryDebtScore,
     bmrTrendNote:
       metabolicStrainScore > 60
-        ? '잦은 혈당 스파이크와 활동 부족으로 인슐린 감수성 저하 및 피로 누적 경향'
+        ? '잦은 혈당 스파이크·간/대사 부담으로 인슐린 감수성 저하 및 피로 누적 경향'
         : shoulderRiskScore > 60
           ? '라운드 숄더 고착 및 승모근 단축 주의 구간'
-          : '현재 루틴은 비교적 양호한 대사·자세 균형을 유지합니다.',
+          : '현재 루틴은 비교적 양호한 소화·대사·자세 균형을 유지합니다.',
   };
 
   if (cascadeLogs.length === 0) {
@@ -569,7 +926,7 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
       clockLabel: formatSimTime(360),
       severity: 'info',
       domainChain: '전 도메인 안정 루프',
-      message: '혈당 변동폭과 근골격 하중이 모두 안정 구간 내에서 유지되고 있습니다.',
+      message: '혈당·장기 부하와 근골격 하중이 모두 안정 구간 내에서 유지되고 있습니다.',
     });
   }
 
@@ -590,6 +947,12 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
       peakSympathetic: Math.round(peakSymp),
       totalCaffeineMg: Math.round(totalCaffeineMg),
       totalWaterMl: Math.round(totalWaterMl),
+      peakHeartRateBpm: Math.round(peakHeartRateBpm),
+      peakStomachFillPct: Math.round(peakStomachFillPct),
+      peakLiverLoad: Math.round(peakLiverLoad),
+      peakGallbladderContraction: Math.round(peakGallbladderContraction),
+      peakKidneyLoad: Math.round(peakKidneyLoad),
+      peakBloatingPct: Math.round(peakBloatingPct),
       computeTimeMs: Math.round((tEnd - tStart) * 100) / 100,
     },
     calibration: cal,

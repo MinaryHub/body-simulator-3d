@@ -1117,3 +1117,215 @@ select {
     display: none;
   }
 }
+
+/* === Food Lab & Organ Motility Monitor === */
+.food-lab-card {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.food-lab-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.food-lab-title-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.bolus-stage-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 99px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.btn-replay-digest {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: var(--accent);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+
+.btn-replay-digest:hover {
+  background: #0c5870;
+}
+
+.food-preset-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 7px;
+}
+
+.food-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  border-radius: var(--radius-sm);
+  text-align: left;
+  cursor: pointer;
+  transition: all 0.14s;
+}
+
+.food-btn:hover {
+  border-color: var(--border-strong);
+  background: var(--surface);
+}
+
+.food-btn.is-active {
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+}
+
+.food-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.food-btn-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.food-btn-text strong {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.food-btn-text small {
+  font-size: 10.5px;
+  color: var(--ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.food-nutrient-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  font-size: 11px;
+}
+
+.food-desc-text {
+  font-family: var(--font-sans);
+  color: var(--ink-secondary);
+  font-weight: 500;
+}
+
+.food-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.food-pills span {
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--ink);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.organ-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.organ-card {
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.organ-card-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.organ-name {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+.organ-val {
+  font-size: 13.5px;
+  font-weight: 700;
+}
+
+.organ-bar-bg {
+  width: 100%;
+  height: 6px;
+  border-radius: 99px;
+  background: #e6ebf2;
+  overflow: hidden;
+}
+
+.organ-bar-fill {
+  height: 100%;
+  border-radius: 99px;
+  transition: width 0.25s ease, background 0.25s ease;
+}
+
+.organ-sub {
+  font-family: var(--font-sans);
+  font-size: 10.5px;
+  color: var(--ink-muted);
+}
+
+@media (max-width: 1180px) {
+  .organ-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 680px) {
+  .organ-grid {
+    grid-template-columns: 1fr;
+  }
+}

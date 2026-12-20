@@ -13,7 +13,7 @@ interface BioChartsProps {
   onSelectTime: (min: number) => void;
 }
 
-type ChartTrack = 'musculoskeletal' | 'metabolic' | 'neuro';
+type ChartTrack = 'organs' | 'musculoskeletal' | 'metabolic' | 'neuro';
 
 const W = 680;
 const H = 178;
@@ -51,7 +51,7 @@ export const BioCharts: React.FC<BioChartsProps> = ({
   longTerm,
   onSelectTime,
 }) => {
-  const [track, setTrack] = useState<ChartTrack>('musculoskeletal');
+  const [track, setTrack] = useState<ChartTrack>('organs');
 
   const cursorX = toX(currentTimeMin);
   const yLabels =
@@ -72,6 +72,16 @@ export const BioCharts: React.FC<BioChartsProps> = ({
       <section className="card chart-card" aria-label="다중 도메인 24시간 시뮬레이션 차트">
         <div className="chart-head">
           <div className="segmented" role="tablist" aria-label="차트 트랙 선택">
+            <button
+              id="tab-track-organs"
+              role="tab"
+              aria-selected={track === 'organs'}
+              type="button"
+              className={track === 'organs' ? 'is-active' : ''}
+              onClick={() => setTrack('organs')}
+            >
+              장기 운동 · 혈류
+            </button>
             <button
               id="tab-track-musc"
               role="tab"
@@ -105,6 +115,15 @@ export const BioCharts: React.FC<BioChartsProps> = ({
           </div>
 
           <div className="chart-legend">
+            {track === 'organs' && (
+              <>
+                <span className="lg-item"><i style={{ background: '#e45728' }} />위 팽만</span>
+                <span className="lg-item"><i style={{ background: '#d99126' }} />소장 연동</span>
+                <span className="lg-item"><i style={{ background: '#2f9e6f' }} />대장 연동</span>
+                <span className="lg-item"><i style={{ background: '#9c2d3e' }} />간 부하</span>
+                <span className="lg-item"><i style={{ background: '#0f6e8c' }} />내장혈류</span>
+              </>
+            )}
             {track === 'musculoskeletal' && (
               <>
                 <span className="lg-item"><i style={{ background: '#cf2038' }} />경추</span>
@@ -200,6 +219,51 @@ export const BioCharts: React.FC<BioChartsProps> = ({
           ))}
 
           {/* Curves - Track A */}
+          {track === 'organs' && (
+            <>
+              <path
+                d={buildPath(stepsA, (s) => s.organs.splanchnicBloodFlowPct * 2.1, 0, 100)}
+                fill="none"
+                stroke="#0f6e8c"
+                strokeWidth={1.7}
+              />
+              <path
+                d={buildPath(stepsA, (s) => s.organs.liverMetabolicLoad, 0, 100)}
+                fill="none"
+                stroke="#9c2d3e"
+                strokeWidth={1.9}
+              />
+              <path
+                d={buildPath(stepsA, (s) => s.organs.colonMotility, 0, 100)}
+                fill="none"
+                stroke="#2f9e6f"
+                strokeWidth={2}
+              />
+              <path
+                d={buildPath(stepsA, (s) => s.organs.smallIntestinePeristalsis, 0, 100)}
+                fill="none"
+                stroke="#d99126"
+                strokeWidth={2}
+              />
+              <path
+                d={buildPath(stepsA, (s) => s.organs.stomachFillPct, 0, 100)}
+                fill="none"
+                stroke="#e45728"
+                strokeWidth={2.4}
+              />
+              {compareEnabled && stepsB && (
+                <path
+                  d={buildPath(stepsB, (s) => s.organs.stomachFillPct, 0, 100)}
+                  fill="none"
+                  stroke="#e45728"
+                  strokeOpacity={0.42}
+                  strokeDasharray="5 4"
+                  strokeWidth={1.8}
+                />
+              )}
+            </>
+          )}
+
           {track === 'musculoskeletal' && (
             <>
               <path d={buildPath(stepsA, (s) => s.lumbarLoad, 0, 100)} fill="none" stroke="#0f6e8c" strokeWidth={2} />

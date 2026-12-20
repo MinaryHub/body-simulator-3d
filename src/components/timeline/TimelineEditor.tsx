@@ -12,7 +12,8 @@ import {
   X,
 } from 'lucide-react';
 import { formatSimTime } from '../../engine/calibrator';
-import type { SimulationSummary, TimelineEvent, TimelineEventType } from '../../types/simulator';
+import { FOOD_PRESETS, getFoodPatchFromPreset } from '../../engine/foodCatalog';
+import type { FoodPresetId, SimulationSummary, TimelineEvent, TimelineEventType } from '../../types/simulator';
 
 interface TimelineEditorProps {
   events: TimelineEvent[];
@@ -313,6 +314,27 @@ export const TimelineEditor: React.FC<TimelineEditorProps> = ({
 
             {selectedEvent.type === 'meal' && (
               <>
+                <div className="field-stack">
+                  <label htmlFor="ev-edit-food-preset" className="field-label">
+                    음식 프리셋 빠른 선택
+                  </label>
+                  <select
+                    id="ev-edit-food-preset"
+                    value={selectedEvent.foodPresetId ?? ''}
+                    onChange={(e) => {
+                      const val = e.target.value as FoodPresetId;
+                      if (!val) return;
+                      updateEvent(selectedEvent.id, getFoodPatchFromPreset(val));
+                    }}
+                  >
+                    <option value="">직접 입력</option>
+                    {FOOD_PRESETS.map((fp) => (
+                      <option key={fp.id} value={fp.id}>
+                        {fp.name} ({fp.tag})
+                      </option>
+                    ))}
+                  </select>
+                </div>
                 <div className="slider-row">
                   <div className="slider-label">
                     <label htmlFor="ev-edit-gl">혈당 부하 (GL)</label>
@@ -346,6 +368,112 @@ export const TimelineEditor: React.FC<TimelineEditorProps> = ({
                     value={selectedEvent.mealProteinFat ?? 0.4}
                     onChange={(e) =>
                       updateEvent(selectedEvent.id, { mealProteinFat: Number(e.target.value) })
+                    }
+                  />
+                </div>
+                <div className="slider-row">
+                  <div className="slider-label">
+                    <label htmlFor="ev-edit-vol">식사량 (부피)</label>
+                    <span className="tabular value-tag">{selectedEvent.mealVolumeG ?? 480} g</span>
+                  </div>
+                  <input
+                    id="ev-edit-vol"
+                    type="range"
+                    min={100}
+                    max={900}
+                    step={20}
+                    value={selectedEvent.mealVolumeG ?? 480}
+                    onChange={(e) =>
+                      updateEvent(selectedEvent.id, { mealVolumeG: Number(e.target.value) })
+                    }
+                  />
+                </div>
+                <div className="slider-row">
+                  <div className="slider-label">
+                    <label htmlFor="ev-edit-fat">지방 비율 (위 배출 지연)</label>
+                    <span className="tabular value-tag">
+                      {Math.round((selectedEvent.mealFatRatio ?? 0.35) * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    id="ev-edit-fat"
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={selectedEvent.mealFatRatio ?? 0.35}
+                    onChange={(e) =>
+                      updateEvent(selectedEvent.id, { mealFatRatio: Number(e.target.value) })
+                    }
+                  />
+                </div>
+                <div className="slider-row">
+                  <div className="slider-label">
+                    <label htmlFor="ev-edit-fiber">식이섬유 (대장 연동)</label>
+                    <span className="tabular value-tag">{selectedEvent.mealFiberG ?? 4} g</span>
+                  </div>
+                  <input
+                    id="ev-edit-fiber"
+                    type="range"
+                    min={0}
+                    max={25}
+                    step={1}
+                    value={selectedEvent.mealFiberG ?? 4}
+                    onChange={(e) =>
+                      updateEvent(selectedEvent.id, { mealFiberG: Number(e.target.value) })
+                    }
+                  />
+                </div>
+                <div className="slider-row">
+                  <div className="slider-label">
+                    <label htmlFor="ev-edit-sodium">나트륨 (신장·팽만)</label>
+                    <span className="tabular value-tag">{selectedEvent.mealSodiumMg ?? 750} mg</span>
+                  </div>
+                  <input
+                    id="ev-edit-sodium"
+                    type="range"
+                    min={50}
+                    max={2500}
+                    step={50}
+                    value={selectedEvent.mealSodiumMg ?? 750}
+                    onChange={(e) =>
+                      updateEvent(selectedEvent.id, { mealSodiumMg: Number(e.target.value) })
+                    }
+                  />
+                </div>
+                <div className="slider-row">
+                  <div className="slider-label">
+                    <label htmlFor="ev-edit-spice">매운맛 (위산·자극)</label>
+                    <span className="tabular value-tag">
+                      {Math.round((selectedEvent.mealSpiciness ?? 0) * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    id="ev-edit-spice"
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={selectedEvent.mealSpiciness ?? 0}
+                    onChange={(e) =>
+                      updateEvent(selectedEvent.id, { mealSpiciness: Number(e.target.value) })
+                    }
+                  />
+                </div>
+                <div className="slider-row">
+                  <div className="slider-label">
+                    <label htmlFor="ev-edit-alcohol">알코올 (간 해독 부하)</label>
+                    <span className="tabular value-tag">{selectedEvent.mealAlcoholG ?? 0} g</span>
+                  </div>
+                  <input
+                    id="ev-edit-alcohol"
+                    type="range"
+                    min={0}
+                    max={60}
+                    step={2}
+                    value={selectedEvent.mealAlcoholG ?? 0}
+                    onChange={(e) =>
+                      updateEvent(selectedEvent.id, { mealAlcoholG: Number(e.target.value) })
                     }
                   />
                 </div>

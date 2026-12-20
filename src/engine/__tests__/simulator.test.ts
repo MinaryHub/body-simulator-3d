@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { calibrateProfile } from '../calibrator';
+import { createMealEventFromFood } from '../foodCatalog';
 import { DEFAULT_USER_PROFILE } from '../presets';
 import { GLUCOSE_BASELINE, runSimulation, STEP_MINUTES } from '../simulator';
 import type { ScenarioConfig, UserProfile } from '../../types/simulator';
 
-describe('Bio-State Simulator Engine QA (Master Plan Section 5)', () => {
+describe('Bio-State Simulator Engine QA (Master Plan Section 5 + Organ Motility)', () => {
   it('1. Fasting high caffeine triggers sympathetic/cortisol spike and hyper-arousal focus drop', () => {
     const fastingHighCaf: ScenarioConfig = {
       id: 'fast-caf',
@@ -83,7 +84,6 @@ describe('Bio-State Simulator Engine QA (Master Plan Section 5)', () => {
     expect(maxFastSymp).toBeGreaterThan(maxFedSymp + 15);
     expect(maxFastCort).toBeGreaterThan(maxFedCort + 8);
     expect(maxFastSymp).toBeGreaterThan(80);
-    // Past Yerkes-Dodson optimal arousal (55), hyper-arousal lowers focus
     expect(avgFastFocus).toBeLessThan(avgFedFocus);
   });
 
@@ -176,12 +176,9 @@ describe('Bio-State Simulator Engine QA (Master Plan Section 5)', () => {
     const res25 = runSimulation(profile25, scenario);
     const res60 = runSimulation(profile60, scenario);
 
-    // At 120 min after meal (t=360), older profile has higher lingering blood glucose / slower clearance
     const g25After = res25.steps[Math.floor(330 / STEP_MINUTES)].glucoseMgDl;
     const g60After = res60.steps[Math.floor(330 / STEP_MINUTES)].glucoseMgDl;
     expect(g60After).toBeGreaterThan(g25After);
-
-    // Peak cervical load is higher for age 60 because recoveryMult is smaller
     expect(res60.summary.peakCervicalLoad).toBeGreaterThan(res25.summary.peakCervicalLoad);
   });
 
@@ -234,7 +231,7 @@ describe('Bio-State Simulator Engine QA (Master Plan Section 5)', () => {
       subtitle: '',
       sleepQualityPrev: 0.7,
       events: [
-        { id: 'm1', type: 'meal', label: 'Meal', timeMin: 360, durationMin: 20, mealGlycemicLoad: 75, mealProteinFat: 0.2 },
+        createMealEventFromFood('ramen_spicy', 360),
         { id: 'c1', type: 'caffeine', label: 'Coffee', timeMin: 120, durationMin: 15, caffeineMg: 180 },
         { id: 'p1', type: 'posture', label: 'Desk', timeMin: 180, durationMin: 480, neckAngleDeg: 30, slouchFactor: 0.5 },
       ],
@@ -242,5 +239,113 @@ describe('Bio-State Simulator Engine QA (Master Plan Section 5)', () => {
     const res = runSimulation(DEFAULT_USER_PROFILE, scenario);
     expect(res.steps).toHaveLength(289);
     expect(res.summary.computeTimeMs).toBeLessThan(16);
+  });
+
+  it('6. High-fat + alcohol meal delays gastric emptying and spikes gallbladder & liver load vs dessert', () => {
+    const porkSoju: ScenarioConfig = {
+      id: 'pork-soju',
+      name: 'Pork & Soju',
+      subtitle: '',
+      sleepQualityPrev: 0.7,
+      events: [createMealEventFromFood('samgyeopsal_soju', 360)],
+    };
+    const dessert: ScenarioConfig = {
+      id: 'dessert',
+      name: 'Dessert',
+      subtitle: '',
+      sleepQualityPrev: 0.7,
+      events: [createMealEventFromFood('dessert_boba', 360)],
+    };
+
+    const resPork = runSimulation(DEFAULT_USER_PROFILE, porkSoju);
+    const resDes = runSimulation(DEFAULT_USER_PROFILE, dessert);
+
+    const idx120 = Math.floor((360 + 120) / STEP_MINUTES);
+    expect(resPork.steps[idx120].organs.stomachFillPct).toBeGreaterThan(
+      resDes.steps[idx120].organs.stomachFillPct + 15,
+    );
+    expect(resPork.summary.peakGallbladderContraction).toBeGreaterThan(
+      resDes.summary.peakGallbladderContraction + 20,
+    );
+    expect(resPork.summary.peakLiverLoad).toBeGreaterThan(
+      resDes.summary.peakLiverLoad + 25,
+    );
+  });
+
+  it('7. High-fiber salad promotes colon motility while keeping glucose & bloating lower than spicy ramen', () => {
+    const salad: ScenarioConfig = {
+      id: 'salad',
+      name: 'Salad',
+      subtitle: '',
+      sleepQualityPrev: 0.7,
+      events: [createMealEventFromFood('salad_chicken', 360)],
+    };
+    const ramen: ScenarioConfig = {
+      id: 'ramen',
+      name: 'Ramen',
+      subtitle: '',
+      sleepQualityPrev: 0.7,
+      events: [createMealEventFromFood('ramen_spicy', 360)],
+    };
+
+    const resSalad = runSimulation(DEFAULT_USER_PROFILE, salad);
+    const resRamen = runSimulation(DEFAULT_USER_PROFILE, ramen);
+
+    const idxColon = Math.floor((360 + 180) / STEP_MINUTES);
+    expect(resSalad.steps[idxColon].organs.colonMotility).toBeGreaterThan(
+      resRamen.steps[idxColon].organs.colonMotility + 10,
+    );
+    expect(resSalad.summary.peakGlucoseMgDl).toBeLessThan(resRamen.summary.peakGlucoseMgDl - 25);
+    expect(resSalad.summary.peakBloatingPct).toBeLessThan(resRamen.summary.peakBloatingPct - 15);
+  });
+
+  it('8. High-sodium spicy ramen raises kidney filtration load vs low-sodium salad', () => {
+    const ramen: ScenarioConfig = {
+      id: 'ramen-na',
+      name: 'Ramen',
+      subtitle: '',
+      sleepQualityPrev: 0.7,
+      events: [createMealEventFromFood('ramen_spicy', 360)],
+    };
+    const salad: ScenarioConfig = {
+      id: 'salad-na',
+      name: 'Salad',
+      subtitle: '',
+      sleepQualityPrev: 0.7,
+      events: [createMealEventFromFood('salad_chicken', 360)],
+    };
+
+    const resRamen = runSimulation(DEFAULT_USER_PROFILE, ramen);
+    const resSalad = runSimulation(DEFAULT_USER_PROFILE, salad);
+
+    expect(resRamen.summary.peakKidneyLoad).toBeGreaterThan(resSalad.summary.peakKidneyLoad + 25);
+  });
+
+  it('9. Postprandial splanchnic blood flow & heart rate rise above fasting baseline', () => {
+    const fasting: ScenarioConfig = {
+      id: 'fast',
+      name: 'Fasting',
+      subtitle: '',
+      sleepQualityPrev: 0.7,
+      events: [],
+    };
+    const meal: ScenarioConfig = {
+      id: 'fed',
+      name: 'Fed',
+      subtitle: '',
+      sleepQualityPrev: 0.7,
+      events: [createMealEventFromFood('ramen_spicy', 360)],
+    };
+
+    const resFast = runSimulation(DEFAULT_USER_PROFILE, fasting);
+    const resFed = runSimulation(DEFAULT_USER_PROFILE, meal);
+
+    const idx40 = Math.floor((360 + 40) / STEP_MINUTES);
+    expect(resFed.steps[idx40].organs.splanchnicBloodFlowPct).toBeGreaterThan(
+      resFast.steps[idx40].organs.splanchnicBloodFlowPct + 7,
+    );
+    expect(resFed.steps[idx40].organs.heartRateBpm).toBeGreaterThan(
+      resFast.steps[idx40].organs.heartRateBpm + 6,
+    );
   });
 });

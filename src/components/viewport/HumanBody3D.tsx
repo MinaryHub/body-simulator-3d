@@ -10,6 +10,7 @@ import {
   writeBioThermalColor,
   type BioHeatLoads,
 } from '../../lib/anatomyGeometry';
+import { LowerVisceralOrgans, UpperVisceralOrgans } from './VisceralOrgans3D';
 import type {
   BioStepState,
   BodyLayerMode,
@@ -36,10 +37,27 @@ const CAMERA_PRESETS: Record<
   CameraPreset,
   { pos: [number, number, number]; target: [number, number, number]; label: string }
 > = {
+  organsFront: { pos: [0.16, 1.0, 2.1], target: [0, 0.88, 0.04], label: '정면 장기' },
   side: { pos: [2.55, 1.06, 0.2], target: [0, 0.86, 0.06], label: '측면 경추·척추' },
   threeQuarter: { pos: [2.35, 1.38, 2.75], target: [0, 0.84, 0.08], label: '3/4 입체 전신' },
   back: { pos: [0.35, 1.24, -2.55], target: [0, 0.88, 0.0], label: '후면 승모근·요추' },
 };
+
+function getCameraPose(preset: CameraPreset, postureMode: BodyPostureMode) {
+  if (postureMode === 'standing') {
+    if (preset === 'organsFront') {
+      return { pos: [0.16, 1.40, 2.28] as [number, number, number], target: [0, 1.26, 0.04] as [number, number, number] };
+    }
+    if (preset === 'side') {
+      return { pos: [2.6, 1.36, 0.2] as [number, number, number], target: [0, 1.24, 0.04] as [number, number, number] };
+    }
+    if (preset === 'back') {
+      return { pos: [0.32, 1.44, -2.55] as [number, number, number], target: [0, 1.22, 0] as [number, number, number] };
+    }
+    return { pos: [2.35, 1.56, 2.95] as [number, number, number], target: [0, 1.08, 0.04] as [number, number, number] };
+  }
+  return CAMERA_PRESETS[preset];
+}
 
 const DEG = Math.PI / 180;
 
@@ -186,6 +204,7 @@ function AnatomicalRig({
   const headForceShaftRef = useRef<THREE.Mesh>(null);
   const headForceConeRef = useRef<THREE.Mesh>(null);
   const trapBandMatRef = useRef<THREE.MeshStandardMaterial>(null);
+  const lumbarMeshRef = useRef<THREE.Mesh>(null);
 
   // Morphing factors driven by UserProfile
   const heightScale = Math.max(0.82, Math.min(1.22, profile.heightCm / 172));
@@ -196,9 +215,31 @@ function AnatomicalRig({
   const hipX = isFemale ? 0.104 : 0.094;
 
   // Material opacity driven by layer toggle
-  const shellOpacity = layerMode === 'surface' ? 0.96 : layerMode === 'dual' ? 0.56 : 0.17;
+  const shellOpacity =
+    layerMode === 'surface'
+      ? 0.96
+      : layerMode === 'dual'
+        ? 0.44
+        : layerMode === 'organs'
+          ? 0.22
+          : 0.17;
   const shellDepthWrite = layerMode === 'surface';
-  const skeletonOpacity = layerMode === 'surface' ? 0.25 : layerMode === 'dual' ? 0.92 : 1.0;
+  const skeletonOpacity =
+    layerMode === 'surface'
+      ? 0.18
+      : layerMode === 'organs'
+        ? 0.28
+        : layerMode === 'dual'
+          ? 0.85
+          : 1.0;
+  const organOpacity =
+    layerMode === 'organs'
+      ? 0.95
+      : layerMode === 'dual'
+        ? 0.72
+        : layerMode === 'xray'
+          ? 0.35
+          : 0.0;
 
   const trapScratchColor = useMemo(() => new THREE.Color(), []);
   const heatScratch = useMemo<BioHeatLoads>(
@@ -224,6 +265,7 @@ function AnatomicalRig({
     headW: step.effectiveHeadWeightKg,
     pelvic: step.pelvicTiltDeg,
     move: step.movementPulse,
+    bloat: step.organs.abdominalBloatingPct,
     breathPhase: 0,
   });
 
@@ -241,6 +283,17 @@ function AnatomicalRig({
     sm.headW += (step.effectiveHeadWeightKg - sm.headW) * lerpRate;
     sm.pelvic += (step.pelvicTiltDeg - sm.pelvic) * lerpRate;
     sm.move += (step.movementPulse - sm.move) * lerpRate;
+    sm.bloat += (step.organs.abdominalBloatingPct - sm.bloat) * lerpRate;
+
+    // 3D abdominal bloating morphing (visible expansion after heavy/high-sodium meals)
+    if (lumbarMeshRef.current) {
+      const bloatScale = 1 + (sm.bloat / 100) * 0.14;
+      lumbarMeshRef.current.scale.set(
+        girthScale * (1 + (sm.bloat / 100) * 0.08),
+        1,
+        girthScale * bloatScale,
+      );
+    }
 
     // Breathing rhythm accelerates slightly with sympathetic arousal
     const breathFreq = 1.45 + (sm.symp / 100) * 1.4;
@@ -475,9 +528,12 @@ function AnatomicalRig({
 
         {/* === 2. Lumbar Lower (L5-L3) === */}
         <group ref={lumbarLowRef} position={[0, 0.06, 0]}>
-          <mesh geometry={bank.lumbar.geometry} scale={[girthScale, 1, girthScale]} castShadow>
+          <mesh ref={lumbarMeshRef} geometry={bank.lumbar.geometry} scale={[girthScale, 1, girthScale]} castShadow>
             <meshPhysicalMaterial {...shellMatProps} />
           </mesh>
+          {organOpacity > 0.02 && (
+            <LowerVisceralOrgans organs={step.organs} opacity={organOpacity} />
+          )}
           <VertebraCluster
             count={3}
             stepY={0.032}
@@ -507,6 +563,9 @@ function AnatomicalRig({
               <mesh geometry={bank.thorax.geometry} scale={[girthScale, 1, girthScale]} castShadow>
                 <meshPhysicalMaterial {...shellMatProps} />
               </mesh>
+              {organOpacity > 0.02 && (
+                <UpperVisceralOrgans organs={step.organs} opacity={organOpacity} />
+              )}
               <VertebraCluster
                 count={4}
                 stepY={0.026}
@@ -695,7 +754,7 @@ function AnatomicalRig({
                         </mesh>
 
                         {/* Downward Cervical Load Force Vector (aligned vertically with world gravity) */}
-                        <group ref={headForceGroupRef} position={[0, 0.08, 0.11]}>
+                        <group ref={headForceGroupRef} position={[0, 0.08, 0.11]} visible={layerMode !== 'organs'}>
                           <mesh ref={headForceShaftRef}>
                             <cylinderGeometry args={[0.0065, 0.0065, 1, 10]} />
                             <meshStandardMaterial
@@ -726,7 +785,15 @@ function AnatomicalRig({
   );
 }
 
-function WorkstationProps({ postureMode, heightCm }: { postureMode: BodyPostureMode; heightCm: number }) {
+function WorkstationProps({
+  postureMode,
+  heightCm,
+  layerMode,
+}: {
+  postureMode: BodyPostureMode;
+  heightCm: number;
+  layerMode: BodyLayerMode;
+}) {
   const heightM = heightCm / 100;
   if (postureMode === 'standing') {
     // Minimal anthropometric height scale column (140 ~ 210 cm)
@@ -759,7 +826,6 @@ function WorkstationProps({ postureMode, heightCm }: { postureMode: BodyPostureM
           <boxGeometry args={[0.42, 0.045, 0.42]} />
           <meshStandardMaterial color="#252d3c" roughness={0.6} transparent opacity={0.82} />
         </mesh>
-        {/* Central hydraulic cylinder & base */}
         <mesh position={[0, 0.21, -0.02]}>
           <cylinderGeometry args={[0.026, 0.032, 0.38, 12]} />
           <meshStandardMaterial color="#384355" metalness={0.65} roughness={0.35} />
@@ -768,79 +834,97 @@ function WorkstationProps({ postureMode, heightCm }: { postureMode: BodyPostureM
           <cylinderGeometry args={[0.28, 0.3, 0.03, 5]} />
           <meshStandardMaterial color="#242c3b" metalness={0.4} roughness={0.5} />
         </mesh>
-        {/* Minimal backrest frame */}
         <mesh position={[0, 0.68, -0.22]} rotation={[-0.08, 0, 0]}>
           <boxGeometry args={[0.34, 0.46, 0.024]} />
           <meshStandardMaterial color="#2b3547" roughness={0.5} transparent opacity={0.32} />
         </mesh>
       </group>
 
-      {/* Minimal desk & monitor reference so turtle-neck angle reads immediately */}
-      <group position={[0, 0, 0.56]}>
-        {/* Tabletop */}
-        <mesh position={[0, 0.65, 0]} receiveShadow>
-          <boxGeometry args={[1.05, 0.028, 0.56]} />
-          <meshStandardMaterial color="#283244" roughness={0.55} transparent opacity={0.68} />
-        </mesh>
-        {/* Side support legs */}
-        <mesh position={[0.46, 0.325, 0.14]}>
-          <boxGeometry args={[0.03, 0.65, 0.03]} />
-          <meshStandardMaterial color="#313c4f" metalness={0.5} roughness={0.4} />
-        </mesh>
-        <mesh position={[-0.46, 0.325, 0.14]}>
-          <boxGeometry args={[0.03, 0.65, 0.03]} />
-          <meshStandardMaterial color="#313c4f" metalness={0.5} roughness={0.4} />
-        </mesh>
-        {/* Monitor stand & thin display panel */}
-        <mesh position={[0, 0.78, 0.17]}>
-          <boxGeometry args={[0.04, 0.24, 0.025]} />
-          <meshStandardMaterial color="#404d63" metalness={0.5} roughness={0.35} />
-        </mesh>
-        <mesh position={[0, 1.0, 0.15]}>
-          <boxGeometry args={[0.52, 0.31, 0.018]} />
-          <meshStandardMaterial color="#1f2836" roughness={0.3} metalness={0.2} />
-        </mesh>
-        <mesh position={[0, 1.0, 0.139]}>
-          <planeGeometry args={[0.49, 0.28]} />
-          <meshStandardMaterial
-            color="#1b3a4b"
-            emissive="#1e6f88"
-            emissiveIntensity={0.35}
-            roughness={0.2}
-          />
-        </mesh>
-        {/* Slim keyboard pad */}
-        <mesh position={[0, 0.668, -0.13]}>
-          <boxGeometry args={[0.32, 0.008, 0.12]} />
-          <meshStandardMaterial color="#3b4658" roughness={0.5} />
-        </mesh>
-      </group>
+      {/* Hide desk/monitor when in organs X-ray view so internal organs are never occluded */}
+      {layerMode !== 'organs' && (
+        <group position={[0, 0, 0.56]}>
+          <mesh position={[0, 0.65, 0]} receiveShadow>
+            <boxGeometry args={[1.05, 0.028, 0.56]} />
+            <meshStandardMaterial color="#283244" roughness={0.55} transparent opacity={0.68} />
+          </mesh>
+          <mesh position={[0.46, 0.325, 0.14]}>
+            <boxGeometry args={[0.03, 0.65, 0.03]} />
+            <meshStandardMaterial color="#313c4f" metalness={0.5} roughness={0.4} />
+          </mesh>
+          <mesh position={[-0.46, 0.325, 0.14]}>
+            <boxGeometry args={[0.03, 0.65, 0.03]} />
+            <meshStandardMaterial color="#313c4f" metalness={0.5} roughness={0.4} />
+          </mesh>
+          <mesh position={[0, 0.78, 0.17]}>
+            <boxGeometry args={[0.04, 0.24, 0.025]} />
+            <meshStandardMaterial color="#404d63" metalness={0.5} roughness={0.35} />
+          </mesh>
+          <mesh position={[0, 1.0, 0.15]}>
+            <boxGeometry args={[0.52, 0.31, 0.018]} />
+            <meshStandardMaterial color="#1f2836" roughness={0.3} metalness={0.2} />
+          </mesh>
+          <mesh position={[0, 1.0, 0.139]}>
+            <planeGeometry args={[0.49, 0.28]} />
+            <meshStandardMaterial
+              color="#1b3a4b"
+              emissive="#1e6f88"
+              emissiveIntensity={0.35}
+              roughness={0.2}
+            />
+          </mesh>
+          <mesh position={[0, 0.668, -0.13]}>
+            <boxGeometry args={[0.32, 0.008, 0.12]} />
+            <meshStandardMaterial color="#3b4658" roughness={0.5} />
+          </mesh>
+        </group>
+      )}
     </group>
   );
 }
 
-function CameraController({ preset }: { preset: CameraPreset }) {
+function CameraController({
+  preset,
+  postureMode,
+}: {
+  preset: CameraPreset;
+  postureMode: BodyPostureMode;
+}) {
   const { camera } = useThree();
   const controlsRef = useRef<any>(null);
-  const goalPos = useRef(new THREE.Vector3(...CAMERA_PRESETS[preset].pos));
-  const goalTarget = useRef(new THREE.Vector3(...CAMERA_PRESETS[preset].target));
-  const animating = useRef(true);
+  const initialPose = useMemo(() => getCameraPose(preset, postureMode), []);
+  const goalPos = useRef(new THREE.Vector3(...initialPose.pos));
+  const goalTarget = useRef(new THREE.Vector3(...initialPose.target));
+  const animating = useRef(false);
+  const initializedRef = useRef(false);
 
   useEffect(() => {
-    goalPos.current.set(...CAMERA_PRESETS[preset].pos);
-    goalTarget.current.set(...CAMERA_PRESETS[preset].target);
-    animating.current = true;
-  }, [preset]);
+    const p = getCameraPose(preset, postureMode);
+    goalPos.current.set(...p.pos);
+    goalTarget.current.set(...p.target);
+    if (!initializedRef.current) {
+      initializedRef.current = true;
+      camera.position.copy(goalPos.current);
+      if (controlsRef.current) {
+        controlsRef.current.target.copy(goalTarget.current);
+        controlsRef.current.update();
+      }
+      animating.current = false;
+    } else {
+      animating.current = true;
+    }
+  }, [preset, postureMode, camera]);
 
   useFrame((_, delta) => {
     if (!animating.current) return;
     const t = 1 - Math.exp(-6.5 * Math.min(0.05, delta));
     camera.position.lerp(goalPos.current, t);
+    let targetDone = true;
     if (controlsRef.current) {
       controlsRef.current.target.lerp(goalTarget.current, t);
       controlsRef.current.update();
+      targetDone = controlsRef.current.target.distanceTo(goalTarget.current) < 0.012;
     }
-    if (camera.position.distanceTo(goalPos.current) < 0.015) {
+    if (camera.position.distanceTo(goalPos.current) < 0.012 && targetDone) {
       animating.current = false;
     }
   });
@@ -848,6 +932,7 @@ function CameraController({ preset }: { preset: CameraPreset }) {
   return (
     <OrbitControls
       ref={controlsRef}
+      target={initialPose.target}
       enableDamping
       dampingFactor={0.07}
       minDistance={0.95}
@@ -920,6 +1005,14 @@ export const HumanBody3D: React.FC<HumanBody3DProps> = ({
 
         <div className="vp-btn-group" role="group" aria-label="해부학 레이어 모드">
           <button
+            id="layer-organs"
+            type="button"
+            className={`vp-chip ${layerMode === 'organs' ? 'is-active' : ''}`}
+            onClick={() => onLayerModeChange('organs')}
+          >
+            장기 투시
+          </button>
+          <button
             id="layer-dual"
             type="button"
             className={`vp-chip ${layerMode === 'dual' ? 'is-active' : ''}`}
@@ -978,7 +1071,7 @@ export const HumanBody3D: React.FC<HumanBody3DProps> = ({
           <Canvas
             shadows
             dpr={[1, 2]}
-            camera={{ position: CAMERA_PRESETS.threeQuarter.pos, fov: 36, near: 0.1, far: 25 }}
+            camera={{ position: getCameraPose(cameraPreset, postureMode).pos, fov: 36, near: 0.1, far: 25 }}
             gl={{ antialias: true, powerPreference: 'high-performance' }}
           >
             <color attach="background" args={['#141923']} />
@@ -1016,7 +1109,7 @@ export const HumanBody3D: React.FC<HumanBody3DProps> = ({
               color="#070a10"
             />
 
-            <WorkstationProps postureMode={postureMode} heightCm={profile.heightCm} />
+            <WorkstationProps postureMode={postureMode} heightCm={profile.heightCm} layerMode={layerMode} />
             <AnatomicalRig
               profile={profile}
               calibration={calibration}
@@ -1024,52 +1117,94 @@ export const HumanBody3D: React.FC<HumanBody3DProps> = ({
               layerMode={layerMode}
               postureMode={postureMode}
             />
-            <CameraController preset={cameraPreset} />
+            <CameraController preset={cameraPreset} postureMode={postureMode} />
           </Canvas>
         </CanvasErrorBoundary>
       </div>
 
       {/* Bottom Live Readout & Heatmap Legend */}
       <div className="vp-bottom-hud">
-        <div className="vp-readout-grid">
-          <div className="vp-metric">
-            <span className="vp-metric-label">경추 전방 각도</span>
-            <strong className="vp-metric-val tabular" style={{ color: neckColor }}>
-              {step.effectiveNeckAngleDeg.toFixed(1)}°
-            </strong>
-            <span className="vp-metric-sub tabular">유효하중 {step.effectiveHeadWeightKg.toFixed(1)} kg</span>
+        {layerMode === 'organs' ? (
+          <div className="vp-readout-grid">
+            <div className="vp-metric">
+              <span className="vp-metric-label">심박수</span>
+              <strong className="vp-metric-val tabular" style={{ color: '#ff6b7a' }}>
+                {step.organs.heartRateBpm}
+                <small> bpm</small>
+              </strong>
+              <span className="vp-metric-sub tabular">체온 {step.organs.bodyTempDeltaC >= 0 ? '+' : ''}{step.organs.bodyTempDeltaC.toFixed(2)}°C</span>
+            </div>
+            <div className="vp-metric">
+              <span className="vp-metric-label">위 팽만 / 연동</span>
+              <strong className="vp-metric-val tabular" style={{ color: '#f29e61' }}>
+                {Math.round(step.organs.stomachFillPct)}%
+              </strong>
+              <span className="vp-metric-sub tabular">{step.organs.stomachMotilityCpm.toFixed(1)} cpm · 위산 {Math.round(step.organs.stomachAcidLoad)}</span>
+            </div>
+            <div className="vp-metric">
+              <span className="vp-metric-label">간 · 담낭 부하</span>
+              <strong className="vp-metric-val tabular" style={{ color: getBioThermalHex(step.organs.liverMetabolicLoad) }}>
+                {Math.round(step.organs.liverMetabolicLoad)}
+              </strong>
+              <span className="vp-metric-sub tabular">담낭 수축 {Math.round(step.organs.gallbladderContraction)}%</span>
+            </div>
+            <div className="vp-metric">
+              <span className="vp-metric-label">내장 혈류 집중</span>
+              <strong className="vp-metric-val tabular">
+                {step.organs.splanchnicBloodFlowPct.toFixed(1)}
+                <small>%</small>
+              </strong>
+              <span className="vp-metric-sub tabular">혈당 {Math.round(step.glucoseMgDl)} mg/dL</span>
+            </div>
+            <div className="vp-metric">
+              <span className="vp-metric-label">복부 팽만도</span>
+              <strong className="vp-metric-val tabular" style={{ color: getBioThermalHex(step.organs.abdominalBloatingPct) }}>
+                {Math.round(step.organs.abdominalBloatingPct)}%
+              </strong>
+              <span className="vp-metric-sub tabular">신장 여과 {Math.round(step.organs.kidneyFiltrationLoad)}</span>
+            </div>
           </div>
-          <div className="vp-metric">
-            <span className="vp-metric-label">승모근 부하</span>
-            <strong className="vp-metric-val tabular" style={{ color: trapColor }}>
-              {Math.round(step.trapeziusLoad)}
-            </strong>
-            <span className="vp-metric-sub">지수 / 100</span>
+        ) : (
+          <div className="vp-readout-grid">
+            <div className="vp-metric">
+              <span className="vp-metric-label">경추 전방 각도</span>
+              <strong className="vp-metric-val tabular" style={{ color: neckColor }}>
+                {step.effectiveNeckAngleDeg.toFixed(1)}°
+              </strong>
+              <span className="vp-metric-sub tabular">유효하중 {step.effectiveHeadWeightKg.toFixed(1)} kg</span>
+            </div>
+            <div className="vp-metric">
+              <span className="vp-metric-label">승모근 부하</span>
+              <strong className="vp-metric-val tabular" style={{ color: trapColor }}>
+                {Math.round(step.trapeziusLoad)}
+              </strong>
+              <span className="vp-metric-sub">지수 / 100</span>
+            </div>
+            <div className="vp-metric">
+              <span className="vp-metric-label">요추 부하</span>
+              <strong className="vp-metric-val tabular" style={{ color: lumbarColor }}>
+                {Math.round(step.lumbarLoad)}
+              </strong>
+              <span className="vp-metric-sub tabular">골반 {step.pelvicTiltDeg.toFixed(0)}°</span>
+            </div>
+            <div className="vp-metric">
+              <span className="vp-metric-label">혈당 / 카페인</span>
+              <strong className="vp-metric-val tabular">
+                {Math.round(step.glucoseMgDl)}
+                <small> mg/dL</small>
+              </strong>
+              <span className="vp-metric-sub tabular">카페인 {Math.round(step.caffeinePlasmaMg)} mg</span>
+            </div>
+            <div className="vp-metric">
+              <span className="vp-metric-label">집중력 / 각성</span>
+              <strong className="vp-metric-val tabular">
+                {Math.round(step.focusScore)}
+                <small> / 100</small>
+              </strong>
+              <span className="vp-metric-sub tabular">교감신경 {Math.round(step.sympathetic)}</span>
+            </div>
           </div>
-          <div className="vp-metric">
-            <span className="vp-metric-label">요추 부하</span>
-            <strong className="vp-metric-val tabular" style={{ color: lumbarColor }}>
-              {Math.round(step.lumbarLoad)}
-            </strong>
-            <span className="vp-metric-sub tabular">골반 {step.pelvicTiltDeg.toFixed(0)}°</span>
-          </div>
-          <div className="vp-metric">
-            <span className="vp-metric-label">혈당 / 카페인</span>
-            <strong className="vp-metric-val tabular">
-              {Math.round(step.glucoseMgDl)}
-              <small> mg/dL</small>
-            </strong>
-            <span className="vp-metric-sub tabular">카페인 {Math.round(step.caffeinePlasmaMg)} mg</span>
-          </div>
-          <div className="vp-metric">
-            <span className="vp-metric-label">집중력 / 각성</span>
-            <strong className="vp-metric-val tabular">
-              {Math.round(step.focusScore)}
-              <small> / 100</small>
-            </strong>
-            <span className="vp-metric-sub tabular">교감신경 {Math.round(step.sympathetic)}</span>
-          </div>
-        </div>
+        )}
 
         <div className="vp-legend" aria-label="부하 히트맵 범례">
           <span>안정</span>

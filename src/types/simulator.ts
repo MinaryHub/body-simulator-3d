@@ -9,6 +9,15 @@ export type EthnicityGroup =
 
 export type CaffeineMetabolism = 'fast' | 'normal' | 'slow';
 
+export type FoodPresetId =
+  | 'ramen_spicy'
+  | 'samgyeopsal_soju'
+  | 'salad_chicken'
+  | 'dessert_boba'
+  | 'korean_bibimbap'
+  | 'spicy_tteokbokki'
+  | 'warm_water_probiotic';
+
 export interface CalibrationOverrides {
   glucoseSensitivity?: number | null;
   insulinSensitivity?: number | null;
@@ -71,8 +80,16 @@ export interface TimelineEvent {
   // Psychological domain
   stressLevel?: number; // 0.0 ~ 1.0
   // Metabolic / food domain
+  foodPresetId?: FoodPresetId;
   mealGlycemicLoad?: number; // 0 ~ 100
   mealProteinFat?: number; // 0.0 ~ 1.0
+  mealVolumeG?: number; // 100 ~ 900 g
+  mealFatRatio?: number; // 0.0 ~ 1.0
+  mealProteinG?: number; // 0 ~ 70 g
+  mealFiberG?: number; // 0 ~ 25 g
+  mealSodiumMg?: number; // 0 ~ 2500 mg
+  mealSpiciness?: number; // 0.0 ~ 1.0
+  mealAlcoholG?: number; // 0 ~ 60 g
   caffeineMg?: number; // 0 ~ 400 mg
   waterMl?: number; // 0 ~ 1000 ml
 }
@@ -83,6 +100,28 @@ export interface ScenarioConfig {
   subtitle: string;
   sleepQualityPrev: number; // 0.0 ~ 1.0
   events: TimelineEvent[];
+}
+
+export type BolusStage = 'idle' | 'esophagus' | 'stomach' | 'small_intestine' | 'colon';
+
+export interface OrganMetricsState {
+  stomachFillPct: number; // 0 ~ 100
+  stomachMotilityCpm: number; // 0.5 ~ 4.5 cycles/min
+  stomachAcidLoad: number; // 0 ~ 100
+  liverMetabolicLoad: number; // 0 ~ 100
+  gallbladderContraction: number; // 0 ~ 100
+  pancreasSecretion: number; // 0 ~ 100
+  smallIntestineFillPct: number; // 0 ~ 100
+  smallIntestinePeristalsis: number; // 0 ~ 100
+  colonFillPct: number; // 0 ~ 100
+  colonMotility: number; // 0 ~ 100
+  heartRateBpm: number; // 52 ~ 125
+  splanchnicBloodFlowPct: number; // 18 ~ 42%
+  kidneyFiltrationLoad: number; // 0 ~ 100
+  bodyTempDeltaC: number; // -0.2 ~ 0.8 °C
+  abdominalBloatingPct: number; // 0 ~ 100
+  bolusStage: BolusStage;
+  bolusProgress: number; // 0 ~ 1
 }
 
 export interface BioStepState {
@@ -117,6 +156,9 @@ export interface BioStepState {
   trapeziusLoad: number; // 0 ~ 100
   lumbarLoad: number; // 0 ~ 100
   pelvicTiltDeg: number; // anterior tilt estimate
+
+  // Visceral organ motility & systemic response domain
+  organs: OrganMetricsState;
 }
 
 export interface CascadeLogItem {
@@ -147,6 +189,12 @@ export interface SimulationSummary {
   peakSympathetic: number;
   totalCaffeineMg: number;
   totalWaterMl: number;
+  peakHeartRateBpm: number;
+  peakStomachFillPct: number;
+  peakLiverLoad: number;
+  peakGallbladderContraction: number;
+  peakKidneyLoad: number;
+  peakBloatingPct: number;
   computeTimeMs: number;
 }
 
@@ -166,6 +214,6 @@ export interface LivePoseOverride {
   stressLevel: number; // 0 ~ 1
 }
 
-export type CameraPreset = 'side' | 'threeQuarter' | 'back';
-export type BodyLayerMode = 'dual' | 'surface' | 'xray';
+export type CameraPreset = 'organsFront' | 'side' | 'threeQuarter' | 'back';
+export type BodyLayerMode = 'organs' | 'dual' | 'surface' | 'xray';
 export type BodyPostureMode = 'seated' | 'standing';
