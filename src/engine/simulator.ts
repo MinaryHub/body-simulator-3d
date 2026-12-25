@@ -74,6 +74,15 @@ import { sleepDipFor,
   type NeuroParams,
 } from './physiology/neuro';
 import {
+  MET_ML_KG_MIN,
+  createExerciseState,
+  effortReserve,
+  exerciseGlucoseDisposal,
+  stepExercise,
+  type ExerciseDrivers,
+  type ExerciseParams,
+} from './physiology/exercise';
+import {
   createImmuneState,
   insulinSensitivityFactor,
   stepImmune,
@@ -145,6 +154,7 @@ interface MinuteInputs {
   slouch: Float64Array;
   seated: Uint8Array;
   movement: Float64Array;
+  exerciseMets: Float64Array;
   stress: Float64Array;
   /**
    * Per emitted step: 1 when nothing is ingested anywhere in that five-minute block and
@@ -179,6 +189,7 @@ function buildMinuteInputs(scenario: ScenarioConfig): MinuteInputs {
     slouch: mk(),
     seated: new Uint8Array(n),
     movement: mk(),
+    exerciseMets: mk(),
     stress: mk(),
     blockUniform: new Uint8Array(STEP_COUNT),
     totalCaffeineMg: 0,
@@ -238,6 +249,14 @@ function buildMinuteInputs(scenario: ScenarioConfig): MinuteInputs {
     } else if (ev.type === 'movement') {
       const pulse = clamp(ev.movementPulse ?? 0.8, 0, 1);
       for (let i = start; i <= end; i++) inp.movement[i] = Math.max(inp.movement[i], pulse);
+    } else if (ev.type === 'exercise') {
+      // A session is a demand in METs held for its duration; it also counts as movement,
+      // because the postural and musculoskeletal models care that the body is not at a desk.
+      const met = clamp(ev.exerciseMets ?? 7, 2, 16);
+      for (let i = start; i <= end; i++) {
+        inp.exerciseMets[i] = Math.max(inp.exerciseMets[i], met);
+        inp.movement[i] = Math.max(inp.movement[i], 1);
+      }
     } else if (ev.type === 'stress') {
       const stress = clamp(ev.stressLevel ?? 0.5, 0, 1);
       for (let i = start; i <= end; i++) inp.stress[i] = Math.max(inp.stress[i], stress);
@@ -264,6 +283,7 @@ function buildMinuteInputs(scenario: ScenarioConfig): MinuteInputs {
         inp.slouch[m] !== inp.slouch[end] ||
         inp.seated[m] !== inp.seated[end] ||
         inp.movement[m] !== inp.movement[end] ||
+        inp.exerciseMets[m] !== inp.exerciseMets[end] ||
         inp.stress[m] !== inp.stress[end] ||
         inp.spice[m] > 0
       ) {
@@ -368,6 +388,21 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
   };
   const neuro = createNeuroState(sleepQuality, sleepHoursPrev);
   const immune = createImmuneState(neuro.sleepDebtMin, body.visceralFatKg);
+  const exercise = createExerciseState();
+  const exerciseParams: ExerciseParams = {
+    vo2MaxMlKgMin: body.vo2MaxMlKgMin,
+    // Training raises the fraction of maximum that can be held aerobically far more than it
+    // raises the maximum itself, which is why the threshold is the trainable variable.
+    lactateThresholdFrac: clamp(0.52 + 0.0055 * body.vo2MaxMlKgMin, 0.55, 0.88),
+    tauOnSec: clamp(62 - 0.55 * body.vo2MaxMlKgMin, 26, 55),
+  };
+  const exerciseDrivers: ExerciseDrivers = {
+    mets: 1.3,
+    glycogen01: 0.72,
+    coreTempC: 36.8,
+    dehydration01: 0,
+    isSleeping: false,
+  };
   const biomech = createBiomechState();
 
   // ---- Working variables ----
@@ -609,6 +644,10 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
         arterialPh: r2(resp.ph * 10) / 10,
         endTidalCo2MmHg: r1(resp.paCo2 - 3),
         vo2MlMin: Math.round((metab.eeKcalMin / caloricEquivalent(metab.rq)) * 1000),
+        vo2PctMax: r1((exercise.vo2MlKgMin / exerciseParams.vo2MaxMlKgMin) * 100),
+        rer: r2(metab.rq),
+        epocMlKg: r2(exercise.epocMlKg),
+        rpe: Math.round(exercise.rpe),
         vco2MlMin: Math.round((metab.eeKcalMin / caloricEquivalent(metab.rq)) * 1000 * metab.rq),
         respiratoryExchangeRatio: r2(metab.rq),
         diaphragmExcursionPct: r1(resp.diaphragmExcursionPct),
@@ -1032,6 +1071,10 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
     cck: 6,
     coreTempC: 36.8,
     inflammation01: 1,
+    contractionUptake: 1,
+    lactate: 1,
+    workFrac: 0.1,
+    muscleGlycogen01: 0.72,
   };
   const neuroDrivers: NeuroDrivers = {
     timeMin: 0,
@@ -1052,6 +1095,7 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
     digestiveDemand01: 0,
     bladderUrge: 0,
     ambientTempC,
+    effort01: 0,
   };
   const immuneDrivers: ImmuneDrivers = {
     timeMin: 0,
@@ -1065,6 +1109,7 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
   };
   const thermalDrivers: ThermalDrivers = {
     eeKcalMin: 1.2,
+    workFrac: 0,
     ambientTempC,
     humidityPct,
     clothingClo,
@@ -1214,14 +1259,36 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
     const digestiveDemand01 = clamp01(gi.duodenalKcalPerMin / 3);
 
     // ---------- 3. Metabolism ----------
+    // A deliberate session overrides the ambient activity level rather than adding to it:
+    // you are not also at your desk while you are running.
+    const sessionMets = inp.exerciseMets[minute];
     const mets = isSleeping
       ? 0.95
-      : clampNum((seated ? 1.3 : 1.55) + movement01 * 3.1 + stressInput * 0.1, 0.9, 11);
+      : sessionMets > 0
+        ? sessionMets
+        : clampNum((seated ? 1.3 : 1.55) + movement01 * 3.1 + stressInput * 0.1, 0.9, 11);
+
+    // ---------- 2b. Oxygen uptake kinetics, lactate and the exercise fuel mix ----------
+    exerciseDrivers.mets = mets;
+    exerciseDrivers.glycogen01 = clamp01(metab.muscleGlycogenG / metabParams.muscleGlycogenCapacityG);
+    exerciseDrivers.coreTempC = thermal.coreTempC;
+    exerciseDrivers.dehydration01 = clamp01(dehydrationPct() / 100);
+    exerciseDrivers.isSleeping = isSleeping;
+    stepExercise(exercise, exerciseParams, exerciseDrivers, dt);
+    // Oxygen uptake, not the nominal workload, is what the rest of the body answers: during
+    // the first minute of an effort the body is still catching up with the demand.
+    const effectiveMets = exercise.vo2MlKgMin / MET_ML_KG_MIN;
+    // Contraction opens a glucose route that does not need insulin, and it stays open for
+    // hours afterwards: the clearest acute metabolic benefit of a session.
+    metabDrivers.contractionUptake = exerciseGlucoseDisposal(exercise.glut4);
+    metabDrivers.lactate = exercise.lactate;
+    metabDrivers.workFrac = clamp01(exercise.vo2MlKgMin / exerciseParams.vo2MaxMlKgMin);
+    metabDrivers.muscleGlycogen01 = exerciseDrivers.glycogen01;
     metabDrivers.carbAbsorptionGMin = gi.carbAbsorptionGMin;
     metabDrivers.fatAbsorptionGMin = gi.fatAbsorptionGMin;
     metabDrivers.proteinAbsorptionGMin = gi.proteinAbsorptionGMin;
     metabDrivers.alcoholAbsorptionGMin = gi.alcoholAbsorptionGMin;
-    metabDrivers.mets = mets;
+    metabDrivers.mets = effectiveMets;
     metabDrivers.adrenaline01 = neuro.adrenaline;
     metabDrivers.cortisolRelative = clamp01(neuro.cortisol / 600);
     metabDrivers.isSleeping = isSleeping;
@@ -1256,13 +1323,14 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
     neuroDrivers.digestiveDemand01 = digestiveDemand01;
     neuroDrivers.bladderUrge = clampNum((renal.bladderMl / body.bladderCapacityMl) * 115 - 12, 0, 100);
     neuroDrivers.ambientTempC = ambientTempC;
+    neuroDrivers.effort01 = effortReserve(exercise.vo2MlKgMin, exerciseParams.vo2MaxMlKgMin);
     stepNeuro(neuro, neuroParams, neuroDrivers, dt);
 
     // ---------- 4b. Systemic inflammation ----------
     immuneDrivers.timeMin = minute;
     immuneDrivers.sleepDebtMin = neuro.sleepDebtMin;
     immuneDrivers.painLoad = painLoad;
-    immuneDrivers.exertion01 = clamp01((mets - 1.6) / 7);
+    immuneDrivers.exertion01 = clamp01((effectiveMets - 1.6) / 7);
     immuneDrivers.cortisol = neuro.cortisol;
     immuneDrivers.acetaldehyde = metab.acetaldehyde;
     immuneDrivers.coreTempC = thermal.coreTempC;
@@ -1348,6 +1416,7 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
 
     // ---------- 6. Thermoregulation ----------
     thermalDrivers.eeKcalMin = metab.eeKcalMin;
+    thermalDrivers.workFrac = effortReserve(exercise.vo2MlKgMin, exerciseParams.vo2MaxMlKgMin);
     thermalDrivers.clothingClo = isSleeping ? clothingClo + 0.9 : clothingClo;
     thermalDrivers.alcohol01 = alcohol01;
     thermalDrivers.capsaicin01 = clamp01(gi.stomachCapsaicin / 1.4);
@@ -1368,7 +1437,7 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
     cardioDrivers.sao2Frac = resp.spo2 / 100;
     cardioDrivers.paO2 = resp.paO2;
     cardioDrivers.vagal01 = clamp01(neuro.vagal / 100);
-    cardioDrivers.mets = mets;
+    cardioDrivers.mets = effectiveMets;
     cardioDrivers.volumeRatio = volumeRatio;
     cardioDrivers.coreTempC = thermal.coreTempC;
     cardioDrivers.skinBloodFlow01 = thermal.skinBloodFlow01;
@@ -1393,7 +1462,7 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
     respDrivers.ketones = metab.ketones;
     respDrivers.isSleeping = isSleeping;
     respDrivers.alcohol01 = alcohol01;
-    respDrivers.mets = mets;
+    respDrivers.mets = effectiveMets;
     stepResp(resp, respParams, respDrivers, dt);
     hypoxia01 = clamp01((97 - resp.spo2) / 6);
 
@@ -1464,6 +1533,8 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
   // through the quiet stretches is what keeps a full-fidelity 24 h solve interactive.
   emit(0, 0);
   let lastGlucose = metab.glucose;
+  let lastInsulin = metab.insulin;
+  let lastGastric = gi.stomachVolumeMl;
   let lastStrideMin = SUBSTEP_MINUTES;
   for (let blockStart = 0; blockStart < TOTAL_MINUTES; blockStart += STEP_MINUTES) {
     const stepIndex = blockStart / STEP_MINUTES + 1;
@@ -1472,17 +1543,30 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
     // chylomicron pool clearing at 1% a minute, or glucose drifting by a tenth of a mg/dL a
     // minute, is tracked just as well in five-minute strides as in one-minute ones.
     const glucoseRate = Math.abs(metab.glucose - lastGlucose) / lastStrideMin;
+    const insulinRate = Math.abs(metab.insulin - lastInsulin) / lastStrideMin;
+    const gastricRate = Math.abs(gi.stomachVolumeMl - lastGastric) / lastStrideMin;
     const quiescent =
       inp.blockUniform[stepIndex] === 1 &&
       glucoseRate < 0.22 &&
       gi.carbAbsorptionGMin < 0.03 &&
-      gi.fatAbsorptionGMin < 0.02 &&
-      gi.proteinAbsorptionGMin < 0.03 &&
+      // Fat and protein arrive over many hours at a nearly constant trickle. A steady
+      // trickle is not something moving fast, so it does not need a one-minute step; what
+      // would need one is the trickle changing, and that shows up in the glucose rate
+      // above and in the gastric emptying gate below.
+      gi.fatAbsorptionGMin < 0.07 &&
+      gi.proteinAbsorptionGMin < 0.09 &&
       gi.alcoholAbsorptionGMin < 0.004 &&
       gi.caffeineAbsorptionMgMin < 0.05 &&
-      gi.stomachVolumeMl < 120 &&
-      metab.insulin < 16;
+      // Likewise the stomach: a fatty meal sits in it for hours, emptying at a steady few
+      // millilitres a minute. What matters is that rate, not the volume still there.
+      gastricRate < 2.5 &&
+      // Insulin is judged the same way as glucose, by how fast it is moving. Gating on its
+      // absolute level instead kept the solver at one-minute steps for hours after a meal
+      // while nothing in the state was actually changing quickly.
+      insulinRate < 0.3;
     lastGlucose = metab.glucose;
+    lastInsulin = metab.insulin;
+    lastGastric = gi.stomachVolumeMl;
     lastStrideMin = quiescent ? STEP_MINUTES : SUBSTEP_MINUTES;
     if (quiescent) {
       advance(blockEnd, STEP_MINUTES);

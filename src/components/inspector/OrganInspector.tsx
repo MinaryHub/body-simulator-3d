@@ -236,6 +236,41 @@ interface VitalTile {
 
 const VITAL_TILES: VitalTile[] = [
   {
+    key: 'vo2',
+    label: 'VO₂ (%최대)',
+    unit: ' %',
+    low: 0,
+    high: 85,
+    get: (s) => ({ value: s.vitals.resp.vo2PctMax, text: s.vitals.resp.vo2PctMax.toFixed(0) }),
+  },
+  {
+    key: 'lactate',
+    label: '젖산',
+    unit: ' mmol/L',
+    low: 0.5,
+    high: 4,
+    get: (s) => ({
+      value: s.vitals.metab.lactateMmolL,
+      text: s.vitals.metab.lactateMmolL.toFixed(1),
+    }),
+  },
+  {
+    key: 'rer',
+    label: '호흡교환율 (RER)',
+    unit: '',
+    low: 0.7,
+    high: 1,
+    get: (s) => ({ value: s.vitals.resp.rer, text: s.vitals.resp.rer.toFixed(2) }),
+  },
+  {
+    key: 'rpe',
+    label: '운동자각도 (Borg)',
+    unit: '',
+    low: 6,
+    high: 15,
+    get: (s) => ({ value: s.vitals.resp.rpe, text: String(s.vitals.resp.rpe) }),
+  },
+  {
     key: 'cao2',
     label: '동맥 산소함량',
     unit: ' mL/dL',

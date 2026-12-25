@@ -99,6 +99,8 @@ export interface NeuroDrivers {
   bladderUrge: number;
   /** Ambient temperature, °C. A hot room costs slow-wave sleep. */
   ambientTempC: number;
+  /** Effort as a fraction of the reserve above resting metabolism, 0 ~ 1. */
+  effort01: number;
 }
 
 const TAU_RISE_MIN = 1092; // 18.2 h
@@ -423,7 +425,12 @@ export function stepNeuro(
       d.upright01 * 5 +
       d.digestiveDemand01 * 6 +
       clamp01(d.acetaldehyde / 40) * 12 +
-      st.sleepPressure * 8 -
+      st.sleepPressure * 8 +
+      // Exercise is the largest sympathetic stimulus the body meets. Central command raises
+      // outflow the instant the effort begins, and the muscle metaboreflex adds to it as
+      // metabolites accumulate. A model that leaves this out has a heart that must beat
+      // faster to make up for a ventricle that was never told to contract harder.
+      Math.pow(clamp01(d.effort01), 0.85) * 62 -
       d.movement01 * 4,
     8,
     100,
@@ -438,7 +445,11 @@ export function stepNeuro(
       d.alcohol01 * 22 -
       d.digestiveDemand01 * 6 -
       Math.max(0, d.coreTempC - 37.2) * 25 -
-      st.painPerception * 0.12 +
+      st.painPerception * 0.12 -
+      // Vagal withdrawal is the first thing that happens when effort begins and accounts
+      // for the whole of the heart-rate rise up to about 100 bpm, before sympathetic
+      // activation takes over.
+      clamp01(d.effort01 / 0.4) * 48 +
       d.movement01 * 4,
     8,
     95,

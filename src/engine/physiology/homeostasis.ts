@@ -159,7 +159,14 @@ function stepCardioOnce(
   // The pressure the reflex defends is itself lower asleep: nocturnal dipping is a shift of
   // the set-point, not a failure to hold it, which is why heart rate falls with pressure
   // instead of rising to defend it.
-  const mapSetpoint = p.mapSetpoint * (1 - 0.17 * clamp01(d.sleepDip01));
+  // It resets upward during exercise for the same reason. Central command and the muscle
+  // metaboreflex raise the defended pressure, so the baroreflex assists the effort instead
+  // of opposing it. Without that resetting a model suppresses its own sympathetic response
+  // the moment pressure rises, and then has to pin heart rate at maximum to compensate.
+  const mapSetpoint =
+    p.mapSetpoint *
+    (1 - 0.17 * clamp01(d.sleepDip01)) *
+    (1 + 0.28 * clamp01((d.mets - 1.5) / 7));
   const mapError = (st.map - mapSetpoint) / mapSetpoint;
   st.baroIntegral = clampNum(st.baroIntegral + mapError * 0.55 * dtMin, -0.45, 0.45);
   const baroSymp = clampNum(mapError * 1.15 + st.baroIntegral, -0.45, 0.45);
@@ -178,11 +185,20 @@ function stepCardioOnce(
   const cycleS = 60 / Math.max(30, st.heartRate);
   const systoleS = Math.min(cycleS * 0.62, 0.1 + 0.2 * Math.sqrt(cycleS));
   const diastoleS = Math.max(0.04, cycleS - systoleS);
-  const fillingFactor = 1 - Math.exp(-diastoleS / 0.185);
+  // Catecholamines do not only make the heart squeeze harder, they make it relax faster.
+  // Without that lusitropy a model punishes every fast rhythm with a short diastole and
+  // concludes that stroke volume collapses during exercise, when in life it rises: most of
+  // ventricular filling happens in the rapid phase, and sympathetic drive shortens it.
+  const fillTauS = 0.185 / (1 + 1.5 * sympEff);
+  const fillingFactor = 1 - Math.exp(-diastoleS / fillTauS);
+  // The muscle pump and venoconstriction keep the ventricle loaded despite the short
+  // diastole; this is why venous return, not filling time, is the limit during exercise.
+  const musclePump = 1 + 0.38 * clamp01((d.mets - 1.5) / 7);
   const preload =
     d.volumeRatio *
     (1 - 0.1 * d.upright01) *
     (1 + 0.16 * d.movement01) *
+    musclePump *
     (1 - 0.06 * clamp01(d.skinBloodFlow01));
   const contractility = 1 + 0.45 * sympEff;
   const svTarget = clampNum(
@@ -233,8 +249,15 @@ function stepCardioOnce(
   );
   const deliveryTrim = clamp01(deliveryDeficit + st.deliveryIntegral * 0.5);
 
+  // The carotid bodies answer arterial hypoxaemia directly rather than inferring a
+  // shortfall from how much oxygen the tissues are having to extract. Below about 93%
+  // saturation they raise sympathetic outflow within seconds; this is the reflex that
+  // quickens a resting heart at altitude, where delivery is threatened although demand
+  // has not changed at all.
+  const hypoxicDrive = clamp01((0.93 - clamp01(d.sao2Frac)) / 0.12);
   const hrTarget = clampNum(
     autonomicHr +
+      hypoxicDrive * 22 +
       (p.hrMax - autonomicHr) * reserveFrac * 0.92 +
       deliveryTrim * 38 +
       tempDrive +
@@ -476,6 +499,8 @@ export interface ThermalDrivers {
   circadianOffsetC: number;
   movement01: number;
   isSleeping: boolean;
+  /** Effort as a fraction of the reserve above rest, 0 ~ 1: the feedforward limb. */
+  workFrac: number;
 }
 
 export function createThermalState(): ThermalStateInternal {
@@ -518,9 +543,18 @@ function stepThermalOnce(
   d: ThermalDrivers,
   dtMin: number,
 ): void {
-  const setpoint = 36.75 + d.circadianOffsetC;
+  // Exercise raises the temperature the hypothalamus defends, much as a fever does. This is
+  // why core temperature climbs to a new plateau during a steady effort and holds there
+  // instead of being driven back to rest: the body is not failing to cool, it is regulating
+  // around a higher value. Roughly 0.8 °C at a sustainable effort and 1.05 °C at maximum.
+  const setpoint = 36.75 + d.circadianOffsetC + 1.05 * Math.pow(clamp01(d.workFrac), 0.6);
   const error = st.coreTempC - setpoint;
 
+  // The hypothalamus does not read core temperature alone. It integrates it with skin
+  // temperature, which is why a cold draught raises goosebumps before the core has moved a
+  // hundredth of a degree, and why nobody shivers in a hot room however cool their core
+  // happens to be. Core dominates the warm defences; skin carries far more weight in the
+  // cold ones, because skin is where the cold is felt first.
   // ---- Effector 1: cutaneous vasomotion ----
   const sbfTarget = clamp01(
     0.14 +
@@ -535,12 +569,29 @@ function stepThermalOnce(
 
   // ---- Effector 2: sudomotor (sweating) ----
   // Sudomotor threshold ~0.2 °C above setpoint, then roughly 13 g/min per further °C —
-  // a brisk walk raises sweating to tenths of a gram a minute, not grams.
-  const sweatTarget = clampNum((error - 0.22) * 13 + Math.max(0, d.ambientTempC - 29) * 0.5, 0, 28);
+  // a brisk walk raises sweating to tenths of a gram a minute, not grams. Skin temperature
+  // shifts that threshold, and central command adds a feedforward limb that opens the
+  // sweat glands within seconds of starting work, long before core temperature has moved:
+  // without it a runner would be well into a session before beginning to cool.
+  const sweatTarget = clampNum(
+    (error - 0.22) * 13 +
+      // Central command opens the sweat glands within seconds of the start of an effort,
+      // before core temperature has moved at all. Without this feedforward limb a runner
+      // would be well into a session before beginning to cool.
+      clamp01(d.workFrac / 0.55) * 9 +
+      Math.max(0, d.ambientTempC - 29) * 0.5,
+    0,
+    32,
+  );
   st.sweatRateGMin = approach(st.sweatRateGMin, sweatTarget, 2.2, dtMin);
 
   // ---- Effector 3: shivering ----
-  st.shivering01 = clamp01(-error * 2.6 - 0.1);
+  // Shivering answers the integrated cold drive, so a warm skin suppresses it outright.
+  // Warm skin vetoes shivering however the core reads: nobody shivers in a hot room, and
+  // hyperthermia abolishes it outright. Reading core temperature alone, as this did, left
+  // the body shivering at 34 °C ambient.
+  st.shivering01 =
+    clamp01(-error * 2.6 - 0.1) * clamp01((33.5 - st.skinTempC) / 2.5) * clamp01((setpoint + 0.25 - st.coreTempC) / 0.3);
 
   // ---- Heat production ----
   st.heatProductionW = d.eeKcalMin * W_PER_KCAL_MIN + st.shivering01 * 180;

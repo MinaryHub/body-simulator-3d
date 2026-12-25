@@ -94,6 +94,14 @@ export interface MetabolismDrivers {
   coreTempC: number;
   /** Multiplier on insulin sensitivity from systemic inflammation; 1.0 = uninflamed. */
   inflammation01: number;
+  /** Multiplier on glucose disposal from contraction-mediated GLUT4; 1.0 = at rest. */
+  contractionUptake: number;
+  /** Blood lactate from the exercise module, mmol/L — a gluconeogenic substrate. */
+  lactate: number;
+  /** Oxygen uptake as a fraction of this subject's maximum, 0 ~ 1. */
+  workFrac: number;
+  /** Muscle glycogen remaining as a fraction of capacity, 0 ~ 1. */
+  muscleGlycogen01: number;
 }
 
 // --- Reference physiology constants -------------------------------------------------
@@ -231,7 +239,9 @@ export function stepMetabolism(
   // Most of the carbohydrate burned during moderate activity comes from intramuscular
   // glycogen, not plasma: arterial glucose uptake rises only modestly (~+150 mg/min).
   const exerciseUptake = Math.max(0, d.mets - 1.4) * 11 * p.weightKg * 0.012;
-  const insulinUptake = st.insulinAction * st.glucose * p.glucoseSpaceDl;
+  // Contraction-mediated transport multiplies insulin's own effect and persists for hours
+  // after the session, which is why a morning run flattens an evening meal's curve.
+  const insulinUptake = st.insulinAction * st.glucose * p.glucoseSpaceDl * d.contractionUptake;
   const renalLoss = st.glucose > RENAL_THRESHOLD ? (st.glucose - RENAL_THRESHOLD) * 1.1 : 0;
   const rd = brainUptake + exerciseUptake + insulinUptake + renalLoss;
   st.rdMgMin = rd;
@@ -288,7 +298,15 @@ export function stepMetabolism(
     p.liverGlycogenCapacityG,
   );
   const muscleUptakeG = (insulinUptake * 0.45 * dtMin) / 1000;
-  const muscleUseG = Math.max(0, d.mets - 1.3) * 0.055 * dtMin;
+  // Carbohydrate burned follows from the energy actually spent and the fuel mix, at about
+  // 4.1 kcal per gram. The share drawn from the muscle's own glycogen rather than from
+  // plasma rises steeply with intensity: at rest the muscle mostly eats circulating
+  // glucose, near maximum it is living off its own store.
+  // Expenditure and fuel mix are this step's inputs from the previous step's close, a one
+  // minute lag against a store of several hundred grams.
+  const carbOxGMin = (st.eeKcalMin * st.carbOxPct) / 100 / 4.1;
+  const muscleShare = 0.15 + 0.7 * clamp01((d.mets - 1.5) / 6);
+  const muscleUseG = carbOxGMin * muscleShare * dtMin;
   st.muscleGlycogenG = clampNum(
     st.muscleGlycogenG + muscleUptakeG - muscleUseG,
     10,
@@ -313,15 +331,14 @@ export function stepMetabolism(
   );
   st.ketones = approach(st.ketones, ketoTarget, 65, dtMin);
 
-  const lactateTarget = clampNum(
-    0.85 +
-      Math.max(0, d.mets - 4.5) * 0.85 +
-      clamp01(st.alcoholBodyG / 30) * 0.9 + // ethanol raises NADH/NAD+ and lactate
-      d.adrenaline01 * 0.5,
-    0.6,
-    13,
+  // Lactate during effort is integrated in the exercise module, where production and
+  // saturable clearance are explicit. What is added here is the part that has nothing to do
+  // with exercise: ethanol raising the NADH/NAD+ ratio, and adrenaline driving glycolysis.
+  st.lactate = clampNum(
+    d.lactate + clamp01(st.alcoholBodyG / 30) * 0.9 + d.adrenaline01 * 0.5,
+    0.5,
+    25,
   );
-  st.lactate = approach(st.lactate, lactateTarget, 7, dtMin);
 
   st.chylomicronPoolG += d.fatAbsorptionGMin * dtMin;
   const chyloClear = st.chylomicronPoolG * (1 - Math.exp(-0.011 * dtMin)) * (0.7 + 0.5 * clamp01(st.insulin / 40));
@@ -385,12 +402,23 @@ export function stepMetabolism(
   st.eeKcalMin = p.bmrKcalMin * d.mets * tempQ10 + st.tefRateKcalMin;
   st.expenditureKcal += st.eeKcalMin * dtMin;
 
-  const carbFrac = clampNum(
+  // At rest the fuel mix is set by substrate availability: insulin and glucose push toward
+  // carbohydrate, free fatty acids toward fat.
+  const restingCarbFrac =
     0.22 +
-      0.5 * clamp01((st.insulin - INSULIN_BASE) / 45) +
-      0.22 * clamp01((st.glucose - 90) / 60) +
-      0.3 * clamp01((d.mets - 2) / 6) -
-      0.25 * clamp01((st.ffa - 0.5) / 0.9),
+    0.5 * clamp01((st.insulin - INSULIN_BASE) / 45) +
+    0.22 * clamp01((st.glucose - 90) / 60) -
+    0.25 * clamp01((st.ffa - 0.5) / 0.9);
+  // Under effort availability stops mattering and *relative* intensity takes over. This is
+  // the crossover concept: the fraction of maximum, not the absolute workload, decides the
+  // mix, which is why an easy jog for an athlete and a hard one for a beginner burn
+  // differently at the same speed. Near maximum almost all of the fuel is carbohydrate.
+  const exerciseCarbFrac = 0.25 + 0.68 * clamp01((d.workFrac - 0.2) / 0.65);
+  // Once the muscle's own store runs down it is forced back onto fat whatever the
+  // intensity, and the pace falls with it.
+  const glycogenLimit = 1 - 0.3 * clamp01((0.25 - d.muscleGlycogen01) / 0.25);
+  const carbFrac = clampNum(
+    Math.max(restingCarbFrac, exerciseCarbFrac) * glycogenLimit,
     0.1,
     0.95,
   );

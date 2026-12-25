@@ -7,6 +7,7 @@ import {
   Pause,
   Play,
   Plus,
+  Flame,
   Trash2,
   Utensils,
   X,
@@ -39,6 +40,7 @@ const EVENT_META: Record<
   water: { label: '수분', colorClass: 'ev-water', icon: <Droplets size={12} /> },
   posture: { label: '자세', colorClass: 'ev-posture', icon: <Activity size={12} /> },
   movement: { label: '스트레칭', colorClass: 'ev-movement', icon: <Activity size={12} /> },
+  exercise: { label: '운동', colorClass: 'ev-exercise', icon: <Flame size={12} /> },
   stress: { label: '스트레스', colorClass: 'ev-stress', icon: <Brain size={12} /> },
 };
 
@@ -47,6 +49,9 @@ function createDefaultEvent(type: TimelineEventType, timeMin: number): TimelineE
   switch (type) {
     case 'meal':
       return { id, type, label: '추가 식사', timeMin, durationMin: 25, mealGlycemicLoad: 60, mealProteinFat: 0.4 };
+    case 'exercise':
+      // A 40 minute run at 9 METs: hard enough to cross the lactate threshold.
+      return { id, type, label: '달리기', timeMin, durationMin: 40, exerciseMets: 9 };
     case 'caffeine':
       return { id, type, label: '커피/카페인', timeMin, durationMin: 15, caffeineMg: 150 };
     case 'water':

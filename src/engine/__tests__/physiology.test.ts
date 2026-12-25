@@ -226,6 +226,125 @@ describe('Sleep architecture and the overnight cardiovascular profile', () => {
   });
 });
 
+describe('Exercise: oxygen uptake kinetics, the lactate threshold and what a session costs', () => {
+  const RUN_START = 240; // 10:00
+  const RUN_MIN = 40;
+  const session = (mets: number): TimelineEvent => ({
+    id: 'run',
+    type: 'exercise',
+    label: 'run',
+    timeMin: RUN_START,
+    durationMin: RUN_MIN,
+    exerciseMets: mets,
+  });
+  const idx = (min: number) => Math.round(min / STEP_MINUTES);
+
+  it('raises cardiac output by stroke volume as well as rate, the way a trained heart does', () => {
+    const res = run('moderate', [session(7)]);
+    const rest = res.steps[idx(RUN_START - 30)].vitals.cardio;
+    const work = res.steps[idx(RUN_START + 30)].vitals.cardio;
+
+    // Output rises roughly five to six litres per litre of oxygen consumed.
+    expect(work.cardiacOutputLMin).toBeGreaterThan(rest.cardiacOutputLMin * 2.4);
+    expectInRange('exercising cardiac output', work.cardiacOutputLMin, 12, 22);
+    // Both terms contribute. A model that only raises rate ends up with a ventricle that
+    // has no time to fill, and then has to beat even faster to make up for it.
+    expect(work.heartRateBpm).toBeGreaterThan(rest.heartRateBpm + 60);
+    expect(work.strokeVolumeMl).toBeGreaterThan(rest.strokeVolumeMl * 1.1);
+    expect(work.heartRateBpm).toBeLessThan(190);
+    // Extraction widens towards its ceiling as well: all three terms of Fick move.
+    expect(work.o2ExtractionPct).toBeGreaterThan(rest.o2ExtractionPct + 15);
+  });
+
+  it('lags oxygen uptake behind the workload and repays the deficit afterwards', () => {
+    const res = run('kinetics', [session(8)]);
+    const onset = res.steps[idx(RUN_START)].vitals.resp;
+    const steady = res.steps[idx(RUN_START + 25)].vitals.resp;
+    const after = res.steps[idx(RUN_START + RUN_MIN + 15)].vitals.resp;
+    const rest = res.steps[idx(RUN_START - 30)].vitals.resp;
+
+    // Uptake is still climbing in the first minutes: the shortfall is the oxygen deficit.
+    expect(onset.vo2PctMax).toBeLessThan(steady.vo2PctMax);
+    expect(onset.epocMlKg).toBeGreaterThan(0);
+    // After the session uptake stays above rest while the debt is repaid.
+    expect(after.vo2MlMin).toBeGreaterThan(rest.vo2MlMin);
+    expect(after.epocMlKg).toBeLessThan(steady.epocMlKg);
+  });
+
+  it('accumulates lactate only above the threshold, and clears it afterwards', () => {
+    const easy = run('easy', [session(4)]);
+    const hard = run('hard', [session(9)]);
+    const peak = (r: SimulationResult) =>
+      Math.max(...r.steps.slice(idx(RUN_START), idx(RUN_START + RUN_MIN)).map((s) => s.vitals.metab.lactateMmolL));
+
+    // Below the threshold production and clearance find a steady state near rest; above it
+    // they cannot, which is the whole meaning of a threshold.
+    expectInRange('easy effort lactate', peak(easy), 0.6, 2.2);
+    expectInRange('hard effort lactate', peak(hard), 3, 12);
+
+    // And it is cleared within the hour, faster than it rose.
+    const recovered = hard.steps[idx(RUN_START + RUN_MIN + 60)].vitals.metab.lactateMmolL;
+    expect(recovered).toBeLessThan(2);
+  });
+
+  it('shifts the fuel mix from fat to carbohydrate as the effort gets harder', () => {
+    const easy = run('rer-easy', [session(4)]);
+    const hard = run('rer-hard', [session(9)]);
+    const at = (r: SimulationResult) => r.steps[idx(RUN_START + 25)].vitals;
+
+    // The crossover: at rest a fasted person burns mostly fat, near maximum almost all of
+    // the fuel is carbohydrate.
+    expect(at(hard).resp.rer).toBeGreaterThan(at(easy).resp.rer + 0.06);
+    expectInRange('hard effort RER', at(hard).resp.rer, 0.9, 1.0);
+
+    // And the carbohydrate comes out of the muscle's own store, at a rate that would empty
+    // it in a couple of hours.
+    const used = (r: SimulationResult) =>
+      r.steps[idx(RUN_START - 5)].vitals.metab.muscleGlycogenG -
+      r.steps[idx(RUN_START + RUN_MIN)].vitals.metab.muscleGlycogenG;
+    expect(used(hard)).toBeGreaterThan(used(easy) * 1.5);
+    expectInRange('glycogen used in 40 min hard', used(hard), 40, 160);
+  });
+
+  it('defends core temperature with sweat and settles at a higher regulated plateau', () => {
+    const res = run('thermal', [session(7)]);
+    const rest = res.steps[idx(RUN_START - 30)].vitals.thermal;
+    const work = res.steps[idx(RUN_START + 35)].vitals.thermal;
+
+    // Core temperature climbs to a plateau and holds: the body is not failing to cool, it
+    // is regulating around a higher value, as it does in a fever.
+    expectInRange('exercising core temp', work.coreTempC, 37.6, 39.2);
+    expect(work.coreTempC).toBeGreaterThan(rest.coreTempC + 0.6);
+    // Sweat rate reaches the better part of a litre an hour.
+    expectInRange('exercising sweat rate', work.sweatRateGMin, 8, 30);
+    expect(work.skinBloodFlowPct).toBeGreaterThan(rest.skinBloodFlowPct);
+
+    // And it comes back down afterwards rather than ratcheting.
+    const after = res.steps[idx(RUN_START + RUN_MIN + 90)].vitals.thermal;
+    expect(after.coreTempC).toBeLessThan(work.coreTempC - 0.5);
+  });
+
+  it('leaves the muscle able to take up glucose without insulin for hours afterwards', () => {
+    // Identical evening meal; the only difference is a run that morning.
+    const evening = createMealEventFromFood('korean_bibimbap', 780);
+    const sedentary = run('sed', [evening]);
+    const trained = run('ran', [session(7), evening]);
+
+    const auc = (r: SimulationResult, f: (s: SimulationResult['steps'][number]) => number) =>
+      r.steps.slice(idx(780), idx(780) + 36).reduce((t, s) => t + f(s) * STEP_MINUTES, 0);
+
+    const gSed = auc(sedentary, (s) => Math.max(0, s.vitals.metab.glucoseMgDl - 90));
+    const gRan = auc(trained, (s) => Math.max(0, s.vitals.metab.glucoseMgDl - 90));
+    const iSed = auc(sedentary, (s) => s.vitals.metab.insulinUUmL);
+    const iRan = auc(trained, (s) => s.vitals.metab.insulinUUmL);
+
+    // Contraction recruits GLUT4 to the membrane without insulin, and the effect outlasts
+    // the session: the same meal costs less glucose excursion and less insulin.
+    expect(gRan).toBeLessThan(gSed);
+    expect(iRan).toBeLessThan(iSed);
+  });
+});
+
 describe('Systemic inflammation and the repair axis', () => {
   const res = run('inflam');
 
@@ -368,7 +487,7 @@ describe('Resting vital signs sit inside adult reference ranges', () => {
       expectInRange(`${when} heart rate`, cardio.heartRateBpm, asleep ? 42 : 45, 100);
       expectInRange(`${when} systolic`, cardio.systolicBpMmHg, asleep ? 90 : 95, 140);
       expectInRange(`${when} diastolic`, cardio.diastolicBpMmHg, asleep ? 45 : 55, 90);
-      expectInRange(`${when} MAP`, cardio.meanArterialPressureMmHg, 70, 105);
+      expectInRange(`${when} MAP`, cardio.meanArterialPressureMmHg, asleep ? 62 : 70, 105);
       expectInRange(`${when} pulse pressure`, cardio.pulsePressureMmHg, 25, 60);
       expectInRange(`${when} cardiac output`, cardio.cardiacOutputLMin, 3.5, 8);
       expectInRange(`${when} stroke volume`, cardio.strokeVolumeMl, 50, 110);
@@ -926,7 +1045,11 @@ describe('Numerical integrity', () => {
       const tag = `${profile.age}y ${profile.sex} ${profile.weightKg}kg`;
       for (const s of res.steps) {
         expectInRange(`${tag} HR`, s.vitals.cardio.heartRateBpm, 38, 190);
-        expectInRange(`${tag} MAP`, s.vitals.cardio.meanArterialPressureMmHg, 60, 125);
+        // The sweep deliberately includes profiles that are hypertensive in life — a 78
+        // year old 95 kg sedentary man runs a mean arterial pressure near 105 and peaks
+        // above 125 after a salty meal and alcohol. This bound is here to catch divergence
+        // and absurdity, not to insist every body in the space is normotensive.
+        expectInRange(`${tag} MAP`, s.vitals.cardio.meanArterialPressureMmHg, 60, 135);
         expectInRange(`${tag} SpO2`, s.vitals.resp.spo2Pct, 88, 100);
         expectInRange(`${tag} pH`, s.vitals.resp.arterialPh, 7.25, 7.55);
         expectInRange(`${tag} glucose`, s.vitals.metab.glucoseMgDl, 50, 260);

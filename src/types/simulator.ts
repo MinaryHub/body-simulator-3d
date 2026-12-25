@@ -125,6 +125,7 @@ export type TimelineEventType =
   | 'water'
   | 'posture'
   | 'movement'
+  | 'exercise'
   | 'stress';
 
 export type FoodOrder = 'veggies_protein_first' | 'balanced' | 'carbs_first';
@@ -161,6 +162,9 @@ export interface TimelineEvent {
   neckAngleDeg?: number; // 0 ~ 60
   slouchFactor?: number; // 0.0 ~ 1.0
   movementPulse?: number; // 0.0 ~ 1.0
+  // Exercise domain
+  /** Metabolic demand of the session in METs: 6 jogging, 10 running, 14 racing. */
+  exerciseMets?: number; // 3 ~ 16
   // Psychological domain
   stressLevel?: number; // 0.0 ~ 1.0
   // Metabolic / food domain
@@ -274,6 +278,14 @@ export interface RespiratoryState {
   arterialPh: number; // 7.28 ~ 7.52
   endTidalCo2MmHg: number;
   vo2MlMin: number;
+  /** Oxygen uptake as a percentage of this subject's maximum. */
+  vo2PctMax: number;
+  /** Respiratory exchange ratio: 0.7 pure fat, 1.0 pure carbohydrate. */
+  rer: number;
+  /** Oxygen owed back after the effort (EPOC), mL/kg. */
+  epocMlKg: number;
+  /** Borg rating of perceived exertion, 6 ~ 20. */
+  rpe: number;
   vco2MlMin: number;
   respiratoryExchangeRatio: number; // 0.7 (fat) ~ 1.0 (carb)
   diaphragmExcursionPct: number; // 40 ~ 100
