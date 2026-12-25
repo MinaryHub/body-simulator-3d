@@ -65,7 +65,7 @@ import {
   type ThermalDrivers,
   type ThermalParams,
 } from './physiology/homeostasis';
-import {
+import { sleepDipFor,
   circadianTempOffset,
   createNeuroState,
   drowsinessFromNeuro,
@@ -320,6 +320,7 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
     hrMax: body.hrMaxBpm,
     strokeVolumeRest: body.strokeVolumeRestMl,
     svBoost: body.strokeVolumeBoost,
+    hemoglobinGdL: body.hemoglobinGdL,
     arterialCompliance: body.arterialComplianceMlPerMmHg,
     mapSetpoint: body.mapSetpointMmHg,
     vo2MaxMlKgMin: body.vo2MaxMlKgMin,
@@ -572,6 +573,9 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
         meanArterialPressureMmHg: Math.round(cardio.map),
         pulsePressureMmHg: Math.round(cardio.systolic - cardio.diastolic),
         systemicResistanceMmHgMinL: r2(cardio.svr),
+        arterialO2ContentMlDl: r2(cardio.arterialO2Content),
+        venousO2ContentMlDl: r2(cardio.venousO2Content),
+        o2ExtractionPct: r1(cardio.o2ExtractionRatio * 100),
         ratePressureProduct: Math.round((cardio.heartRate * cardio.systolic) / 100),
         ejectionFractionPct: r1(
           clampNum(52 + (cardio.strokeVolume / body.strokeVolumeRestMl - 1) * 18, 40, 78),
@@ -682,6 +686,13 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
         parasympatheticIndex: r1(neuro.vagal),
         painPerceptionIndex: Math.round(neuro.painPerception),
         moodValence: Math.round(neuro.mood),
+        sleepStage: neuro.stage,
+        slowWaveActivityPct: Math.round(neuro.slowWaveActivity * 100),
+        minutesInDeepSleep: Math.round(neuro.minutesInN3),
+        minutesInRem: Math.round(neuro.minutesInRem),
+        awakenings: neuro.awakenings,
+        sleepEfficiencyPct: Math.round(neuro.sleepEfficiencyPct),
+        growthHormoneUgL: r2(neuro.growthHormone),
       },
       msk: {
         cervicalMomentNm: r2(loads.cervicalMomentNm),
@@ -1027,6 +1038,8 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
     hypoxia01: 0,
     upright01: 1,
     digestiveDemand01: 0,
+    bladderUrge: 0,
+    ambientTempC,
   };
   const thermalDrivers: ThermalDrivers = {
     eeKcalMin: 1.2,
@@ -1043,6 +1056,10 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
   const cardioDrivers: CardioDrivers = {
     sympathetic01: 0.28,
     vagal01: 0.5,
+    sleepDip01: 0,
+    vo2MlMin: 250,
+    sao2Frac: 0.975,
+    paO2: 95,
     mets: 1.2,
     volumeRatio: 1,
     coreTempC: 36.8,
@@ -1215,6 +1232,8 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
     neuroDrivers.hypoxia01 = hypoxia01;
     neuroDrivers.upright01 = upright01;
     neuroDrivers.digestiveDemand01 = digestiveDemand01;
+    neuroDrivers.bladderUrge = clampNum((renal.bladderMl / body.bladderCapacityMl) * 115 - 12, 0, 100);
+    neuroDrivers.ambientTempC = ambientTempC;
     stepNeuro(neuro, neuroParams, neuroDrivers, dt);
 
     // ---------- 5. Posture resolution & musculoskeletal loading ----------
@@ -1304,6 +1323,13 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
     // ---------- 7. Cardiovascular ----------
     const volumeRatio = clampNum(renal.plasmaVolumeL / body.plasmaVolumeL, 0.82, 1.1);
     cardioDrivers.sympathetic01 = symp01;
+    cardioDrivers.sleepDip01 = isSleeping ? sleepDipFor(neuro.stage) : 0;
+    // Energy expenditure converts to oxygen consumption through the caloric equivalent of
+    // oxygen at the current respiratory quotient. SpO2 and PaO2 come from the previous
+    // minute's gas exchange, which is the circulation delay the body has anyway.
+    cardioDrivers.vo2MlMin = (metab.eeKcalMin / caloricEquivalent(metab.rq)) * 1000;
+    cardioDrivers.sao2Frac = resp.spo2 / 100;
+    cardioDrivers.paO2 = resp.paO2;
     cardioDrivers.vagal01 = clamp01(neuro.vagal / 100);
     cardioDrivers.mets = mets;
     cardioDrivers.volumeRatio = volumeRatio;

@@ -144,6 +144,9 @@ export function computeBodyComposition(profile: UserProfile): BodyComposition {
     ? 0.3669 * Math.pow(heightM, 3) + 0.03219 * weightKg + 0.6041
     : 0.3561 * Math.pow(heightM, 3) + 0.03308 * weightKg + 0.1833;
   const hematocrit = isMale ? 0.45 : 0.41;
+  // "Rule of three": haemoglobin in g/dL runs at about a third of the packed-cell volume,
+  // giving the 15.0 / 13.7 g/dL reference means for men and women.
+  const hemoglobinGdL = round(hematocrit * 100 / 3, 1);
   const plasmaVolumeL = bloodVolumeL * (1 - hematocrit);
 
   // Distribution spaces for the glucose-insulin minimal model
@@ -208,6 +211,7 @@ export function computeBodyComposition(profile: UserProfile): BodyComposition {
     bloodVolumeL: round(bloodVolumeL, 2),
     plasmaVolumeL: round(plasmaVolumeL, 2),
     hematocrit,
+    hemoglobinGdL,
     glucoseSpaceDl: round(glucoseSpaceDl, 1),
     insulinSpaceMl: round(insulinSpaceMl, 0),
     headMassKg: round(headMassKg, 2),

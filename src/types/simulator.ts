@@ -66,6 +66,8 @@ export interface BodyComposition {
   bloodVolumeL: number; // Nadler
   plasmaVolumeL: number;
   hematocrit: number;
+  /** Haemoglobin concentration, g/dL — sets how much oxygen a litre of blood can carry. */
+  hemoglobinGdL: number;
   glucoseSpaceDl: number;
   insulinSpaceMl: number;
   headMassKg: number;
@@ -241,6 +243,12 @@ export interface CardiovascularState {
   meanArterialPressureMmHg: number; // 60 ~ 130
   pulsePressureMmHg: number; // 25 ~ 80
   systemicResistanceMmHgMinL: number; // 8 ~ 30 (SVR in Wood units)
+  /** Oxygen carried per decilitre of arterial blood, mL/dL (normal ~20). */
+  arterialO2ContentMlDl: number;
+  /** Oxygen still in mixed venous blood, mL/dL (normal ~15). */
+  venousO2ContentMlDl: number;
+  /** Share of delivered oxygen the tissues take, % (normal ~25 at rest, ~75 maximal). */
+  o2ExtractionPct: number;
   ratePressureProduct: number; // HR x SBP / 100 — myocardial O2 demand index
   ejectionFractionPct: number; // 45 ~ 75
   hrvRmssdMs: number; // 10 ~ 110
@@ -337,6 +345,9 @@ export interface RenalFluidState {
 }
 
 /** Sleep-wake regulation, neurochemistry and cognition. */
+/** AASM sleep stages; re-exported so UI code need not reach into the engine. */
+export type SleepStage = 'wake' | 'n1' | 'n2' | 'n3' | 'rem';
+
 export interface NeuroState {
   sleepPressure: number; // Process S, 0 ~ 1
   circadianDrive: number; // Process C, 0 ~ 1 (alerting)
@@ -353,6 +364,19 @@ export interface NeuroState {
   parasympatheticIndex: number; // 0 ~ 100
   painPerceptionIndex: number; // 0 ~ 100 (nociceptive drive from loaded tissue)
   moodValence: number; // -50 ~ +50
+  // ---- Sleep architecture ----
+  /** Current AASM stage. 'wake' both before lights-out and during a night-time arousal. */
+  sleepStage: SleepStage;
+  /** Normalised EEG slow-wave activity, 0 ~ 100. This is what discharges sleep pressure. */
+  slowWaveActivityPct: number;
+  minutesInDeepSleep: number;
+  minutesInRem: number;
+  /** Arousals so far tonight. */
+  awakenings: number;
+  /** Asleep as a percentage of time in bed; below ~85% is clinically poor. */
+  sleepEfficiencyPct: number;
+  /** Plasma growth hormone, µg/L — pulsatile and locked to slow-wave sleep. */
+  growthHormoneUgL: number;
 }
 
 /** Tissue-level musculoskeletal loading & fatigue. */

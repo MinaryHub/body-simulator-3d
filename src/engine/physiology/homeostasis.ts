@@ -33,6 +33,14 @@ export interface CardioState {
   heartRate: number;
   strokeVolume: number;
   cardiacOutput: number; // L/min
+  /** Oxygen carried by each decilitre of arterial blood, mL/dL (normal ~20). */
+  arterialO2Content: number;
+  /** Oxygen left in mixed venous blood, mL/dL (normal ~15). */
+  venousO2Content: number;
+  /** Fraction of delivered oxygen the tissues take, 0 ~ 1 (normal ~0.25 at rest). */
+  o2ExtractionRatio: number;
+  /** Integral term of the delivery reflex, so output matches demand without standing error. */
+  deliveryIntegral: number;
   map: number;
   systolic: number;
   diastolic: number;
@@ -50,8 +58,10 @@ export interface CardioParams {
   hrIntrinsic: number;
   hrMax: number;
   strokeVolumeRest: number;
-  /** Trained-heart stroke-volume multiplier; resting output is held while the rate falls. */
+  /** Trained-heart stroke-volume multiplier; kept for reporting, not used to set the rate. */
   svBoost: number;
+  /** Haemoglobin concentration, g/dL — the oxygen-carrying capacity of the blood. */
+  hemoglobinGdL: number;
   arterialCompliance: number;
   mapSetpoint: number;
   vo2MaxMlKgMin: number;
@@ -73,6 +83,17 @@ export interface CardioDrivers {
   movement01: number;
   isSleeping: boolean;
   painDrive01: number;
+  /**
+   * Nocturnal blood-pressure dipping, 0 ~ 1. Healthy sleepers drop mean pressure 10-20%
+   * below their daytime level in NREM; the dip shallows again during REM.
+   */
+  sleepDip01: number;
+  /** Whole-body oxygen consumption, mL/min. The Fick numerator. */
+  vo2MlMin: number;
+  /** Arterial oxygen saturation as a fraction, 0 ~ 1. */
+  sao2Frac: number;
+  /** Arterial oxygen tension, mmHg — contributes the small dissolved fraction. */
+  paO2: number;
 }
 
 export function createCardioState(p: CardioParams): CardioState {
@@ -81,10 +102,18 @@ export function createCardioState(p: CardioParams): CardioState {
   const co = (hr * sv) / 1000;
   const svr = p.mapSetpoint / co;
   const pp = sv / p.arterialCompliance;
+  // Seed the oxygen figures so the Fick identity already holds at minute zero: a resting
+  // 250 mL/min of oxygen drawn from whatever this subject's blood can carry.
+  const caO2 = 1.34 * p.hemoglobinGdL * 0.975 + 0.003 * 95;
+  const extraction = clampNum(250 / (co * 10 * caO2), 0.15, 0.4);
   return {
     heartRate: hr,
     strokeVolume: sv,
     cardiacOutput: co,
+    arterialO2Content: caO2,
+    venousO2Content: caO2 * (1 - extraction),
+    o2ExtractionRatio: extraction,
+    deliveryIntegral: 0,
     map: p.mapSetpoint,
     systolic: p.mapSetpoint + (2 * pp) / 3,
     diastolic: p.mapSetpoint - pp / 3,
@@ -127,27 +156,87 @@ function stepCardioOnce(
   dtMin: number,
 ): void {
   // ---- Baroreflex: integral correction of the autonomic set-point ----
-  const mapError = (st.map - p.mapSetpoint) / p.mapSetpoint;
+  // The pressure the reflex defends is itself lower asleep: nocturnal dipping is a shift of
+  // the set-point, not a failure to hold it, which is why heart rate falls with pressure
+  // instead of rising to defend it.
+  const mapSetpoint = p.mapSetpoint * (1 - 0.17 * clamp01(d.sleepDip01));
+  const mapError = (st.map - mapSetpoint) / mapSetpoint;
   st.baroIntegral = clampNum(st.baroIntegral + mapError * 0.55 * dtMin, -0.45, 0.45);
   const baroSymp = clampNum(mapError * 1.15 + st.baroIntegral, -0.45, 0.45);
 
   const sympEff = clamp01(d.sympathetic01 - baroSymp * 0.55 + d.painDrive01 * 0.12);
   const vagalEff = clamp01(d.vagal01 + baroSymp * 0.42 - d.alcohol01 * 0.22);
 
-  // ---- Heart rate: intrinsic rate modulated by both autonomic limbs + metabolic reserve ----
   const metsMax = Math.max(4, p.vo2MaxMlKgMin / 3.5);
   const reserveFrac = clamp01((d.mets - 1) / (metsMax - 1));
-  // Resting cardiac output is set by metabolic demand, not by how much the heart can eject,
-  // so a trained ventricle meets the same demand at proportionally fewer beats. Dividing the
-  // autonomic rate by the stroke-volume boost reproduces the bradycardia of training while
-  // leaving resting output, and the rate reachable at maximal effort, unchanged.
-  const autonomicHr =
-    (p.hrIntrinsic * (1 + 0.72 * sympEff)) / ((1 + 1.45 * vagalEff) * p.svBoost);
+
+  // ---- Stroke volume: Frank-Starling preload x contractility, filling-time limited ----
+  // Filling is an explicit function of how long diastole lasts. At a resting rate the
+  // ventricle has ample time and fills almost completely; as the rate climbs, diastole is
+  // squeezed out first and each beat carries less. This is what caps output at high rates,
+  // and it is also why the same output needs fewer beats when each one is larger.
+  const cycleS = 60 / Math.max(30, st.heartRate);
+  const systoleS = Math.min(cycleS * 0.62, 0.1 + 0.2 * Math.sqrt(cycleS));
+  const diastoleS = Math.max(0.04, cycleS - systoleS);
+  const fillingFactor = 1 - Math.exp(-diastoleS / 0.185);
+  const preload =
+    d.volumeRatio *
+    (1 - 0.1 * d.upright01) *
+    (1 + 0.16 * d.movement01) *
+    (1 - 0.06 * clamp01(d.skinBloodFlow01));
+  const contractility = 1 + 0.45 * sympEff;
+  const svTarget = clampNum(
+    p.strokeVolumeRest * preload * contractility * (fillingFactor / 0.98),
+    30,
+    p.strokeVolumeRest * 1.85,
+  );
+  st.strokeVolume = approach(st.strokeVolume, svTarget, 0.8, dtMin);
+
+  // ---- Oxygen transport ----
+  // Each gram of haemoglobin binds 1.34 mL of oxygen when fully saturated; the dissolved
+  // fraction is small but is all that is left when haemoglobin cannot be loaded.
+  st.arterialO2Content = 1.34 * p.hemoglobinGdL * clamp01(d.sao2Frac) + 0.003 * d.paO2;
+
+  // ---- Heart rate ----
+  // The sinoatrial node sets the rate under both autonomic limbs; output is matched to
+  // demand downstream, through venous return and - when that is not enough - the
+  // chemoreflex term below. Endurance training raises resting vagal tone, and that - not
+  // a smaller heart - is what produces athletic bradycardia. Paired with the enlarged
+  // stroke volume it leaves resting output where it was: an athlete at 50 bpm with a
+  // 99 mL beat moves the same five litres a minute as an untrained subject at 72 bpm.
+  const trainedVagal = clamp01(vagalEff + 1.25 * (p.svBoost - 1));
+  const autonomicHr = (p.hrIntrinsic * (1 + 0.72 * sympEff)) / (1 + 1.45 * trainedVagal);
   const tempDrive = Math.max(0, d.coreTempC - 37) * 9.5; // ~10 bpm per °C
   const volumeDrive = Math.max(0, 1 - d.volumeRatio) * 55; // compensatory tachycardia
+
+  // Oxygen delivery against consumption, as the extraction the tissues are being asked for.
+  // Resting muscle draws about 28% of what arrives and can reach three quarters at maximal
+  // effort, so that is the operating point the reflexes defend. The correction is
+  // symmetric: thin air, anaemia or a flagging output drive the heart faster, while a
+  // ventricle that delivers more than the tissues need is allowed to slow down - which is
+  // how a trained heart ends up beating fifty times a minute instead of seventy.
+  const deliveryMlMin = st.cardiacOutput * 10 * st.arterialO2Content;
+  const extractionNeeded = clampNum(d.vo2MlMin / Math.max(1, deliveryMlMin), 0, 1);
+  // The reflex is one-sided on purpose. An extraction above the usual operating range means
+  // the tissues are already taking all they can and the heart must send more blood - the
+  // response to thin air, to anaemia, to blood loss. A low extraction is not an emergency,
+  // and treating it as one would fight both the nocturnal dip and the vagal brake of
+  // training, which are the body getting the same job done with less work.
+  // Resting extraction runs 0.25 lying to near 0.40 standing, so the reserve only opens
+  // above that band: this is the reflex of thin air and anaemia, not of ordinary posture.
+  const extractionCeiling = 0.45 + 0.3 * reserveFrac;
+  const deliveryDeficit = clamp01((extractionNeeded - extractionCeiling) / 0.2);
+  st.deliveryIntegral = clampNum(
+    st.deliveryIntegral + (deliveryDeficit > 0 ? deliveryDeficit : -0.4) * 0.5 * dtMin,
+    0,
+    1,
+  );
+  const deliveryTrim = clamp01(deliveryDeficit + st.deliveryIntegral * 0.5);
+
   const hrTarget = clampNum(
     autonomicHr +
       (p.hrMax - autonomicHr) * reserveFrac * 0.92 +
+      deliveryTrim * 38 +
       tempDrive +
       volumeDrive +
       // Postprandial cardiac output demand for splanchnic hyperaemia (+5~15 bpm in vivo)
@@ -159,26 +248,18 @@ function stepCardioOnce(
   );
   st.heartRate = approach(st.heartRate, hrTarget, 0.55, dtMin);
 
-  // ---- Stroke volume: Frank-Starling preload x contractility, filling-time limited ----
-  const preload =
-    d.volumeRatio *
-    (1 - 0.1 * d.upright01) *
-    (1 + 0.16 * d.movement01) *
-    (1 - 0.06 * clamp01(d.skinBloodFlow01));
-  const contractility = 1 + 0.45 * sympEff;
-  const fillingPenalty = 1 - 0.0028 * Math.max(0, st.heartRate - 150);
-  const svTarget = clampNum(
-    p.strokeVolumeRest * preload * contractility * fillingPenalty,
-    30,
-    p.strokeVolumeRest * 1.85,
-  );
-  st.strokeVolume = approach(st.strokeVolume, svTarget, 0.8, dtMin);
-
   st.cardiacOutput = (st.heartRate * st.strokeVolume) / 1000;
+
+  // What the tissues actually took this minute, which is what a mixed venous sample reads.
+  const actualDelivery = st.cardiacOutput * 10 * st.arterialO2Content;
+  st.o2ExtractionRatio = clampNum(d.vo2MlMin / Math.max(1, actualDelivery), 0.1, 0.85);
+  st.venousO2Content = st.arterialO2Content * (1 - st.o2ExtractionRatio);
 
   // ---- Systemic vascular resistance ----
   // Reference resistance at a 64 bpm, untrained-stroke-volume output, so a trained heart's
-  // larger stroke volume does not read as a raised resting blood pressure.
+  // larger stroke volume does not read as a raised resting blood pressure. It is anchored to
+  // the waking set-point: the nocturnal dip is achieved by sending less blood round, as it is
+  // in vivo, not by relaxing the arteries in step with the falling pressure.
   const svrRest = p.mapSetpoint / ((64 * (p.strokeVolumeRest / p.svBoost)) / 1000);
   const vasodilation =
     0.42 * reserveFrac +

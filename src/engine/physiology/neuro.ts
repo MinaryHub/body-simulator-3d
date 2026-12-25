@@ -9,12 +9,39 @@
  * the model computes receptor occupancy from plasma concentration and reduces the *perceived*
  * fraction of accumulated sleep pressure. When the drug clears, the unchanged S is felt in
  * full, which reproduces the caffeine crash without any ad-hoc term.
+ *
+ * Sleep itself is not a switch. The night is built from ~90 minute NREM-REM cycles in which
+ * slow-wave sleep is front-loaded and REM lengthens towards morning, and each stage carries
+ * its own autonomic, respiratory and thermoregulatory signature. Crucially, process S is
+ * discharged in proportion to slow-wave activity rather than to time in bed, which is what
+ * makes a fragmented eight hours less restorative than a consolidated six.
  */
 
 import { approach, clamp01, clampNum } from './body';
 
+/**
+ * Standard AASM sleep stages. N1 is the drowsy transition, N2 the bulk of the night,
+ * N3 slow-wave (deep) sleep, and REM the dreaming stage with muscle atonia.
+ */
+export type SleepStage = 'wake' | 'n1' | 'n2' | 'n3' | 'rem';
+
 export interface NeuroStateInternal {
   sleepPressure: number; // S, 0 ~ 1
+  // ---- Sleep architecture ----
+  /** Minutes elapsed since the subject fell asleep; 0 while awake. */
+  minutesAsleep: number;
+  stage: SleepStage;
+  /** Normalised EEG slow-wave activity, 0 ~ 1. Peaks in early N3 and drives S discharge. */
+  slowWaveActivity: number;
+  /** Sleep pressure at lights-out, which sets how much slow-wave rebound the night carries. */
+  pressureAtOnset: number;
+  minutesInN3: number;
+  minutesInRem: number;
+  minutesAwakeInBed: number;
+  awakenings: number;
+  /** Time in bed actually spent asleep, as a percentage — the clinical sleep-efficiency index. */
+  sleepEfficiencyPct: number;
+  growthHormone: number; // µg/L, pulsatile and slow-wave driven
   circadian: number; // C, 0 ~ 1 alerting
   caffeinePlasmaMg: number; // amount in the body (mg)
   caffeineConcMgL: number;
@@ -67,6 +94,10 @@ export interface NeuroDrivers {
   hypoxia01: number; // 0 ~ 1 derived from SpO2 deficit
   upright01: number;
   digestiveDemand01: number;
+  /** Bladder urgency, 0 ~ 100 — the usual cause of a small-hours awakening. */
+  bladderUrge: number;
+  /** Ambient temperature, °C. A hot room costs slow-wave sleep. */
+  ambientTempC: number;
 }
 
 const TAU_RISE_MIN = 1092; // 18.2 h
@@ -96,6 +127,16 @@ export function createNeuroState(sleepQualityPrev: number, sleepHoursPrev: numbe
     painPerception: 8,
     mood: 6,
     sleepDebtMin: Math.max(0, 465 - sleepHoursPrev * 60),
+    minutesAsleep: 0,
+    stage: 'wake',
+    slowWaveActivity: 0,
+    pressureAtOnset: residual,
+    minutesInN3: 0,
+    minutesInRem: 0,
+    minutesAwakeInBed: 0,
+    awakenings: 0,
+    sleepEfficiencyPct: 100,
+    growthHormone: 0.3,
   };
 }
 
@@ -112,19 +153,175 @@ export function circadianTempOffset(timeMin: number): number {
   return 0.33 * Math.cos(2 * Math.PI * (clock - 0.729));
 }
 
+/** A full NREM-REM cycle runs about 90 minutes in a healthy adult. */
+const SLEEP_CYCLE_MIN = 90;
+
+/**
+ * Resolves which stage the sleeper is in from the time since sleep onset.
+ *
+ * Within each cycle the sleeper descends N1 -> N2 -> N3 and returns through N2 to REM.
+ * Across the night the two deep stages trade places: slow-wave sleep is concentrated in
+ * the first two cycles and is nearly gone by the fourth, while REM episodes grow from
+ * ~10 minutes to ~35. Both shares are modulated by what the day did to the sleeper —
+ * sleep debt buys extra slow-wave rebound, alcohol suppresses REM early and so on.
+ */
+function resolveStage(
+  minutesAsleep: number,
+  swsGain: number,
+  remGain: number,
+): { stage: SleepStage; swa: number } {
+  const cycle = Math.floor(minutesAsleep / SLEEP_CYCLE_MIN);
+  const u = (minutesAsleep % SLEEP_CYCLE_MIN) / SLEEP_CYCLE_MIN;
+
+  // Slow-wave pressure decays cycle by cycle; REM propensity builds.
+  const swsFrac = clampNum(0.4 * Math.exp(-cycle / 1.45) * swsGain, 0, 0.5);
+  const remFrac = clampNum((0.12 + 0.075 * cycle) * remGain, 0.04, 0.42);
+
+  // Descent through the lighter stages, deep sleep, ascent, then REM at the cycle's end.
+  const n1End = cycle === 0 ? 0.06 : 0.02;
+  const n3End = n1End + swsFrac;
+  const remStart = 1 - remFrac;
+
+  if (u < n1End) return { stage: 'n1', swa: 0.1 };
+  if (u < n3End) {
+    // Slow-wave activity peaks in the middle of the N3 bout and is deepest early on.
+    const within = swsFrac > 1e-6 ? (u - n1End) / swsFrac : 0;
+    const shape = Math.sin(Math.PI * clamp01(within));
+    return { stage: 'n3', swa: clamp01(shape * Math.exp(-cycle / 1.6)) };
+  }
+  if (u < remStart) return { stage: 'n2', swa: 0.22 * Math.exp(-cycle / 2.4) };
+  return { stage: 'rem', swa: 0.03 };
+}
+
+/** Per-stage physiology, as measured in polysomnography. */
+export interface SleepStageEffects {
+  /** Added to vagal outflow: maximal in slow-wave sleep. */
+  vagal: number;
+  /** Added to sympathetic outflow: REM carries phasic surges. */
+  sympathetic: number;
+  /** Multiplier on metabolic rate; the REM brain runs close to waking levels. */
+  metabolic: number;
+  /**
+   * How much thermoregulation still works. During REM the body is effectively
+   * poikilothermic: shivering and sweating are both suspended.
+   */
+  thermoregulation: number;
+  /** Multiplier on tidal volume regularity and depth. */
+  ventilation: number;
+}
+
+/**
+ * How far the blood-pressure set-point drops in each stage, 0 ~ 1. Slow-wave sleep gives
+ * the deepest nocturnal dip; REM brings pressure back close to waking levels.
+ */
+export function sleepDipFor(stage: SleepStage): number {
+  switch (stage) {
+    case 'n1':
+      return 0.35;
+    case 'n2':
+      return 0.8;
+    case 'n3':
+      return 1;
+    case 'rem':
+      return 0.3;
+    default:
+      return 0;
+  }
+}
+
+export function sleepStageEffects(stage: SleepStage): SleepStageEffects {
+  switch (stage) {
+    case 'n1':
+      return { vagal: 4, sympathetic: -2, metabolic: 0.97, thermoregulation: 0.95, ventilation: 0.97 };
+    case 'n2':
+      return { vagal: 12, sympathetic: -5, metabolic: 0.93, thermoregulation: 1, ventilation: 0.94 };
+    case 'n3':
+      return { vagal: 20, sympathetic: -9, metabolic: 0.89, thermoregulation: 1, ventilation: 0.9 };
+    case 'rem':
+      return { vagal: -2, sympathetic: 9, metabolic: 1.01, thermoregulation: 0.15, ventilation: 1.02 };
+    default:
+      return { vagal: 0, sympathetic: 0, metabolic: 1, thermoregulation: 1, ventilation: 1 };
+  }
+}
+
 export function stepNeuro(
   st: NeuroStateInternal,
   p: NeuroParams,
   d: NeuroDrivers,
   dtMin: number,
 ): void {
-  // ---------- 1. Process S: homeostatic sleep pressure ----------
+  // ---------- 1. Sleep architecture ----------
   if (d.isSleeping) {
-    st.sleepPressure = Math.max(0.04, st.sleepPressure - (st.sleepPressure / TAU_FALL_MIN) * dtMin);
-    st.sleepDebtMin = Math.max(0, st.sleepDebtMin - dtMin * 0.75);
+    if (st.minutesAsleep === 0) st.pressureAtOnset = st.sleepPressure;
+    st.minutesAsleep += dtMin;
+
+    // A night in sleep debt rebounds with deeper slow-wave sleep; a hot room, a late
+    // coffee and pain all cost it. Alcohol is the classic REM suppressant — it buys deep
+    // sleep in the first half of the night and takes it back later with awakenings.
+    const swsGain = clampNum(
+      (0.72 + 0.72 * st.pressureAtOnset) *
+        (1 - 0.3 * st.occupancy) *
+        (1 - 0.3 * clamp01((d.ambientTempC - 24) / 10)) *
+        (1 + 0.2 * d.alcohol01),
+      0.3,
+      1.7,
+    );
+    const remGain = clampNum(1 - 0.55 * d.alcohol01 - 0.15 * st.occupancy, 0.3, 1.25);
+
+    const resolved = resolveStage(st.minutesAsleep, swsGain, remGain);
+    st.slowWaveActivity = resolved.swa;
+
+    // Arousals: a full bladder, pain, a hot room or the rebound half of a drinking night
+    // all lift the sleeper briefly out of the cycle.
+    const arousalPressure =
+      clamp01((d.bladderUrge - 72) / 28) * 0.55 +
+      clamp01((st.painPerception - 45) / 55) * 0.4 +
+      clamp01((d.ambientTempC - 26) / 8) * 0.3 +
+      (st.minutesAsleep > 210 ? d.alcohol01 * 0.5 : 0) +
+      clamp01(d.acetaldehyde / 40) * 0.35;
+    // Deep sleep protects against arousal; REM and N1 are fragile.
+    const arousalThreshold = resolved.stage === 'n3' ? 0.85 : resolved.stage === 'n2' ? 0.6 : 0.42;
+
+    if (arousalPressure > arousalThreshold) {
+      if (st.stage !== 'wake') st.awakenings += 1;
+      st.stage = 'wake';
+      st.slowWaveActivity = 0;
+      st.minutesAwakeInBed += dtMin;
+    } else {
+      st.stage = resolved.stage;
+      if (resolved.stage === 'n3') st.minutesInN3 += dtMin;
+      else if (resolved.stage === 'rem') st.minutesInRem += dtMin;
+    }
+
+    // Process S is discharged by slow-wave activity, not by lying still: this is why the
+    // first two cycles do most of the restoration and a fragmented night does not.
+    const dischargeGain = 0.35 + 1.5 * st.slowWaveActivity;
+    st.sleepPressure = Math.max(
+      0.04,
+      st.sleepPressure - ((st.sleepPressure / TAU_FALL_MIN) * dischargeGain) * dtMin,
+    );
+    st.sleepDebtMin = Math.max(0, st.sleepDebtMin - dtMin * (0.35 + st.slowWaveActivity * 1.1));
+    st.sleepEfficiencyPct = clampNum(
+      ((st.minutesAsleep - st.minutesAwakeInBed) / Math.max(1, st.minutesAsleep)) * 100,
+      0,
+      100,
+    );
   } else {
+    st.minutesAsleep = 0;
+    st.stage = 'wake';
+    st.slowWaveActivity = 0;
     st.sleepPressure = Math.min(1, st.sleepPressure + ((1 - st.sleepPressure) / TAU_RISE_MIN) * dtMin);
   }
+
+  // ---------- 1b. Growth hormone: pulsatile, locked to slow-wave sleep ----------
+  // Roughly 70% of the daily GH output is released in the first slow-wave episode of the
+  // night, which is why short or fragmented sleep blunts overnight tissue repair.
+  const ghTarget = clampNum(
+    0.2 + st.slowWaveActivity * 14 + Math.max(0, 1 - d.glucose / 80) * 1.2,
+    0.1,
+    18,
+  );
+  st.growthHormone = approach(st.growthHormone, ghTarget, st.slowWaveActivity > 0.2 ? 5 : 14, dtMin);
 
   // ---------- 2. Process C: circadian alerting ----------
   st.circadian = circadianAlerting(d.timeMin);
@@ -192,8 +389,13 @@ export function stepNeuro(
   st.painPerception = approach(st.painPerception, painTarget, 9, dtMin);
 
   // ---------- 8. Autonomic outflow ----------
+  // Each sleep stage shifts the autonomic balance in its own direction: slow-wave sleep is
+  // the most vagal state the body reaches, while REM carries sympathetic surges that can
+  // briefly take heart rate and blood pressure back to waking levels.
+  const stageFx = sleepStageEffects(st.stage);
   const sympTarget = clampNum(
-    (d.isSleeping ? 15 : 26) +
+    stageFx.sympathetic +
+      (d.isSleeping ? 15 : 26) +
       d.stressInput * 34 +
       st.adrenaline * 26 +
       st.caffeineAutonomicDrive * 25 +
@@ -209,7 +411,8 @@ export function stepNeuro(
   st.sympathetic = approach(st.sympathetic, sympTarget, 1.8, dtMin);
 
   const vagalTarget = clampNum(
-    (d.isSleeping ? 78 : 60) -
+    stageFx.vagal +
+      (d.isSleeping ? 70 : 60) -
       d.stressInput * 32 -
       st.caffeineAutonomicDrive * 15 -
       d.alcohol01 * 22 -

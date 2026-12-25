@@ -140,6 +140,135 @@ describe('Anthropometry and derived body constants', () => {
   });
 });
 
+describe('Sleep architecture and the overnight cardiovascular profile', () => {
+  const res = run('sleep');
+  const nights = res.steps.filter((s) => s.isSleeping);
+  const stageMinutes = (stage: string) =>
+    nights.filter((s) => s.vitals.neuro.sleepStage === stage).length * STEP_MINUTES;
+
+  it('builds a night out of NREM-REM cycles in adult proportions', () => {
+    const asleep = nights.length * STEP_MINUTES;
+    expectInRange('time asleep (min)', asleep, 360, 540);
+
+    // Reference adult hypnogram: N1 2-7%, N2 45-60%, N3 13-23%, REM 18-27%.
+    const pct = (stage: string) => (stageMinutes(stage) / asleep) * 100;
+    expectInRange('N1 %', pct('n1'), 1, 9);
+    expectInRange('N2 %', pct('n2'), 42, 62);
+    expectInRange('N3 %', pct('n3'), 12, 25);
+    expectInRange('REM %', pct('rem'), 16, 28);
+  });
+
+  it('front-loads deep sleep and saves REM for the morning', () => {
+    const half = Math.floor(nights.length / 2);
+    const deepIn = (slice: typeof nights) =>
+      slice.filter((s) => s.vitals.neuro.sleepStage === 'n3').length;
+    const remIn = (slice: typeof nights) =>
+      slice.filter((s) => s.vitals.neuro.sleepStage === 'rem').length;
+
+    // Slow-wave sleep is spent early and is nearly gone by the last cycles; REM does the
+    // opposite, growing from a ten-minute episode to half an hour before waking.
+    expect(deepIn(nights.slice(0, half))).toBeGreaterThan(deepIn(nights.slice(half)) * 2);
+    expect(remIn(nights.slice(half))).toBeGreaterThan(remIn(nights.slice(0, half)));
+  });
+
+  it('discharges sleep pressure through slow-wave activity, not time in bed', () => {
+    // Process S should fall fastest while the EEG is slow, which is what makes the first
+    // two cycles worth more than the last two.
+    const withSwa = nights.filter((s) => s.vitals.neuro.slowWaveActivityPct > 40);
+    expect(withSwa.length).toBeGreaterThan(3);
+    const early = nights[2].vitals.neuro.sleepPressure;
+    const late = nights[nights.length - 2].vitals.neuro.sleepPressure;
+    expect(late).toBeLessThan(early);
+    // And the night has to actually restore the sleeper.
+    expect(late).toBeLessThan(0.3);
+  });
+
+  it('pulses growth hormone with the first slow-wave episodes', () => {
+    const peakDeep = Math.max(
+      ...nights
+        .filter((s) => s.vitals.neuro.sleepStage === 'n3')
+        .map((s) => s.vitals.neuro.growthHormoneUgL),
+    );
+    const awakeMax = Math.max(
+      ...res.steps.filter((s) => !s.isSleeping).map((s) => s.vitals.neuro.growthHormoneUgL),
+    );
+    // Nocturnal GH peaks at 5-20 µg/L against a daytime trough under 1.
+    expectInRange('nocturnal GH peak', peakDeep, 4, 20);
+    expect(awakeMax).toBeLessThan(peakDeep / 2);
+  });
+
+  it('dips blood pressure in NREM and lets it rise again in REM', () => {
+    const mean = (slice: typeof nights, f: (s: (typeof nights)[number]) => number) =>
+      slice.reduce((t, s) => t + f(s), 0) / Math.max(1, slice.length);
+    const inStage = (stage: string) => nights.filter((s) => s.vitals.neuro.sleepStage === stage);
+
+    const deep = inStage('n3');
+    const rem = inStage('rem');
+    const awake = res.steps.filter((s) => !s.isSleeping);
+
+    const dayMap = mean(awake as never, (s) => s.vitals.cardio.meanArterialPressureMmHg);
+    const deepMap = mean(deep, (s) => s.vitals.cardio.meanArterialPressureMmHg);
+    const remMap = mean(rem, (s) => s.vitals.cardio.meanArterialPressureMmHg);
+
+    // A healthy "dipper" drops 10-20% below the daytime mean in deep sleep; failing to do
+    // so is itself a cardiovascular risk marker.
+    const dipPct = ((dayMap - deepMap) / dayMap) * 100;
+    expectInRange('nocturnal MAP dip %', dipPct, 8, 25);
+    expect(remMap).toBeGreaterThan(deepMap + 6);
+
+    // Deep sleep is the most vagal state of the 24 hours; REM is sympathetically activated.
+    expect(mean(deep, (s) => s.vitals.cardio.heartRateBpm)).toBeLessThan(
+      mean(rem, (s) => s.vitals.cardio.heartRateBpm) - 3,
+    );
+    expect(mean(deep, (s) => s.vitals.cardio.hrvRmssdMs)).toBeGreaterThan(
+      mean(rem, (s) => s.vitals.cardio.hrvRmssdMs) + 5,
+    );
+  });
+});
+
+describe('Oxygen transport obeys the Fick principle', () => {
+  it('carries and extracts oxygen at physiological concentrations', () => {
+    const res = run('o2');
+    for (let i = 0; i < res.steps.length; i += 12) {
+      const { cardio, resp } = res.steps[i].vitals;
+      const when = res.steps[i].clockLabel;
+      // CaO2 = 1.34 x Hb x SaO2 + 0.003 x PaO2; at Hb 15 and 97% that is ~19.8 mL/dL.
+      expectInRange(`${when} arterial O2 content`, cardio.arterialO2ContentMlDl, 17, 21);
+      expectInRange(`${when} venous O2 content`, cardio.venousO2ContentMlDl, 10, 17);
+      expectInRange(`${when} extraction %`, cardio.o2ExtractionPct, 18, 50);
+
+      // The identity has to hold: VO2 = CO x (CaO2 - CvO2) x 10.
+      const avDiff = cardio.arterialO2ContentMlDl - cardio.venousO2ContentMlDl;
+      const fickVo2 = cardio.cardiacOutputLMin * avDiff * 10;
+      expect(Math.abs(fickVo2 - resp.vo2MlMin)).toBeLessThan(Math.max(12, resp.vo2MlMin * 0.06));
+    }
+  });
+
+  it('defends oxygen delivery with cardiac output as the air thins', () => {
+    const sea = run('sea', [], { altitudeM: 0 });
+    const high = run('high', [], { altitudeM: 4000 });
+    const at14 = (r: SimulationResult) => atClock(r, 14).vitals;
+
+    const low = at14(sea);
+    const thin = at14(high);
+
+    // Less oxygen per unit of blood...
+    expect(thin.resp.spo2Pct).toBeLessThan(low.resp.spo2Pct - 8);
+    expect(thin.cardio.arterialO2ContentMlDl).toBeLessThan(low.cardio.arterialO2ContentMlDl - 1.5);
+
+    // ...answered by sending more blood and taking a larger share out of it, so delivery
+    // falls by far less than content does. This is the acute hypoxia response.
+    expect(thin.cardio.cardiacOutputLMin).toBeGreaterThan(low.cardio.cardiacOutputLMin);
+    expect(thin.cardio.heartRateBpm).toBeGreaterThan(low.cardio.heartRateBpm);
+
+    const delivery = (v: typeof low) =>
+      v.cardio.cardiacOutputLMin * 10 * v.cardio.arterialO2ContentMlDl;
+    const lossPct = (1 - delivery(thin) / delivery(low)) * 100;
+    const contentLossPct = (1 - thin.cardio.arterialO2ContentMlDl / low.cardio.arterialO2ContentMlDl) * 100;
+    expect(lossPct).toBeLessThan(contentLossPct);
+  });
+});
+
 describe('Resting vital signs sit inside adult reference ranges', () => {
   const res = run('rest');
 
@@ -149,9 +278,13 @@ describe('Resting vital signs sit inside adult reference ranges', () => {
       const { cardio, resp, thermal, metab, renal } = s.vitals;
       const when = s.clockLabel;
 
-      expectInRange(`${when} heart rate`, cardio.heartRateBpm, 45, 100);
-      expectInRange(`${when} systolic`, cardio.systolicBpMmHg, 95, 140);
-      expectInRange(`${when} diastolic`, cardio.diastolicBpMmHg, 55, 90);
+      // Ambulatory monitoring uses separate day and night references for a reason: a
+      // healthy sleeper's pressure dips 10-20% overnight, so 100/55 asleep is normal where
+      // it would be low awake.
+      const asleep = s.isSleeping;
+      expectInRange(`${when} heart rate`, cardio.heartRateBpm, asleep ? 42 : 45, 100);
+      expectInRange(`${when} systolic`, cardio.systolicBpMmHg, asleep ? 90 : 95, 140);
+      expectInRange(`${when} diastolic`, cardio.diastolicBpMmHg, asleep ? 45 : 55, 90);
       expectInRange(`${when} MAP`, cardio.meanArterialPressureMmHg, 70, 105);
       expectInRange(`${when} pulse pressure`, cardio.pulsePressureMmHg, 25, 60);
       expectInRange(`${when} cardiac output`, cardio.cardiacOutputLMin, 3.5, 8);
