@@ -1,0 +1,704 @@
+/**
+ * Clinical validation suite.
+ *
+ * The behavioural tests in `simulator.test.ts` check that the simulator responds to events
+ * in the right direction. These check something stricter: that the numbers it produces are
+ * the numbers a real body produces, against published reference ranges and the textbook
+ * equations the engine claims to implement. Each block cites what it is being held to.
+ */
+import { describe, expect, it } from 'vitest';
+import { calibrateProfile } from '../calibrator';
+import { createMealEventFromFood } from '../foodCatalog';
+import { computeBodyComposition } from '../physiology/body';
+import { DEFAULT_USER_PROFILE } from '../presets';
+import { STEP_MINUTES, runSimulation } from '../simulator';
+import type {
+  BioStepState,
+  ScenarioConfig,
+  SimulationResult,
+  TimelineEvent,
+  UserProfile,
+} from '../../types/simulator';
+
+const BASE: Omit<ScenarioConfig, 'id' | 'events'> = {
+  name: 'Validation',
+  subtitle: '',
+  sleepQualityPrev: 0.8,
+};
+
+function scenario(id: string, events: TimelineEvent[], over: Partial<ScenarioConfig> = {}) {
+  return { ...BASE, id, events, ...over } as ScenarioConfig;
+}
+
+function run(
+  id: string,
+  events: TimelineEvent[] = [],
+  over: Partial<ScenarioConfig> = {},
+  profile: UserProfile = DEFAULT_USER_PROFILE,
+): SimulationResult {
+  return runSimulation(profile, scenario(id, events, over));
+}
+
+/** The simulated day starts at 06:00, so clock time maps onto minutes-since-start. */
+const atClock = (res: SimulationResult, hh: number, mm = 0): BioStepState => {
+  const minute = (((hh - 6) * 60 + mm) % 1440 + 1440) % 1440;
+  return res.steps[Math.round(minute / STEP_MINUTES)];
+};
+const at = (res: SimulationResult, minute: number): BioStepState =>
+  res.steps[Math.round(minute / STEP_MINUTES)];
+
+/** Every value in `range` inclusive, reported with the field name when it is not. */
+function expectInRange(label: string, value: number, lo: number, hi: number): void {
+  expect(
+    Number.isFinite(value) && value >= lo && value <= hi,
+    `${label} = ${value}, expected ${lo}..${hi}`,
+  ).toBe(true);
+}
+
+const meal = (food: Parameters<typeof createMealEventFromFood>[0], min: number) =>
+  createMealEventFromFood(food, min);
+
+const peakOf = (res: SimulationResult, pick: (s: BioStepState) => number): number =>
+  res.steps.reduce((m, s) => Math.max(m, pick(s)), -Infinity);
+
+// =====================================================================================
+
+describe('Anthropometry and derived body constants', () => {
+  const profile: UserProfile = { ...DEFAULT_USER_PROFILE, age: 30, heightCm: 175, weightKg: 70 };
+  const body = computeBodyComposition(profile);
+
+  it('reproduces the published formulae it is built from', () => {
+    // BMI = 70 / 1.75² = 22.86
+    expect(body.bmi).toBeCloseTo(22.86, 1);
+    // Du Bois BSA = 0.007184 · H^0.725 · W^0.425 = 1.846 m²
+    expect(body.bsaM2).toBeCloseTo(1.85, 1);
+    // Watson total body water for a 30 y male, 175 cm, 70 kg ≈ 42.2 L (~60% of mass)
+    expectInRange('total body water L', body.totalBodyWaterL, 38, 46);
+    expect(body.intracellularWaterL + body.extracellularWaterL).toBeCloseTo(
+      body.totalBodyWaterL,
+      3,
+    );
+    // Nadler blood volume ≈ 5.0 L, of which ~55% plasma
+    expectInRange('blood volume L', body.bloodVolumeL, 4.4, 5.6);
+    expect(body.plasmaVolumeL).toBeCloseTo(body.bloodVolumeL * (1 - body.hematocrit), 2);
+    // Devine ideal body weight for 175 cm male = 50 + 2.3·(68.9 − 60) inches ≈ 70.7 kg
+    expectInRange('ideal body weight kg', body.idealBodyWeightKg, 66, 75);
+    // Mifflin-St Jeor BMR = 10·70 + 6.25·175 − 5·30 + 5 = 1648 kcal/day
+    expect(body.bmrKcalDay).toBeCloseTo(1648, -1);
+    // Tanaka HR max = 208 − 0.7·30 = 187; Jose intrinsic rate = 118.1 − 0.57·30 = 101
+    expect(body.hrMaxBpm).toBeCloseTo(187, 0);
+    expectInRange('intrinsic HR', body.hrIntrinsicBpm, 95, 107);
+    // Fat mass and fat-free mass must still add up to body weight
+    expect(body.fatMassKg + body.fatFreeMassKg).toBeCloseTo(70, 1);
+  });
+
+  it('scales with age, size and sex the way the source equations do', () => {
+    const older = computeBodyComposition({ ...profile, age: 65 });
+    const heavier = computeBodyComposition({ ...profile, weightKg: 95 });
+    const female = computeBodyComposition({ ...profile, sex: 'female' });
+
+    expect(older.bmrKcalDay).toBeLessThan(body.bmrKcalDay);
+    expect(older.hrMaxBpm).toBeLessThan(body.hrMaxBpm);
+    expect(older.gfrMlMin).toBeLessThan(body.gfrMlMin); // ~1 mL/min/year after 40
+    expect(heavier.bsaM2).toBeGreaterThan(body.bsaM2);
+    expect(heavier.bloodVolumeL).toBeGreaterThan(body.bloodVolumeL);
+    // Deurenberg: at equal BMI and age, women carry ~10 percentage points more fat
+    expect(female.bodyFatPct).toBeGreaterThan(body.bodyFatPct + 6);
+    // and therefore a smaller water fraction
+    expect(female.totalBodyWaterL).toBeLessThan(body.totalBodyWaterL);
+  });
+});
+
+describe('Resting vital signs sit inside adult reference ranges', () => {
+  const res = run('rest');
+
+  it('holds every cardiorespiratory, metabolic and renal marker in range all day', () => {
+    for (let i = 0; i < res.steps.length; i += 6) {
+      const s = res.steps[i];
+      const { cardio, resp, thermal, metab, renal } = s.vitals;
+      const when = s.clockLabel;
+
+      expectInRange(`${when} heart rate`, cardio.heartRateBpm, 45, 100);
+      expectInRange(`${when} systolic`, cardio.systolicBpMmHg, 95, 140);
+      expectInRange(`${when} diastolic`, cardio.diastolicBpMmHg, 55, 90);
+      expectInRange(`${when} MAP`, cardio.meanArterialPressureMmHg, 70, 105);
+      expectInRange(`${when} pulse pressure`, cardio.pulsePressureMmHg, 25, 60);
+      expectInRange(`${when} cardiac output`, cardio.cardiacOutputLMin, 3.5, 8);
+      expectInRange(`${when} stroke volume`, cardio.strokeVolumeMl, 50, 110);
+      expectInRange(`${when} ejection fraction`, cardio.ejectionFractionPct, 50, 75);
+
+      expectInRange(`${when} respiratory rate`, resp.respiratoryRateBpm, 10, 20);
+      expectInRange(`${when} tidal volume`, resp.tidalVolumeMl, 350, 750);
+      expectInRange(`${when} minute ventilation`, resp.minuteVentilationLMin, 4, 11);
+      expectInRange(`${when} PaCO2`, resp.paCo2MmHg, 35, 46);
+      // Supine sleep sits a few mmHg lower on both counts, so the awake floor does not apply.
+      expectInRange(`${when} PaO2`, resp.paO2MmHg, 74, 105);
+      expectInRange(`${when} SpO2`, resp.spo2Pct, 94, 100);
+      expectInRange(`${when} arterial pH`, resp.arterialPh, 7.34, 7.45);
+      expectInRange(`${when} RER`, resp.respiratoryExchangeRatio, 0.68, 1.0);
+
+      expectInRange(`${when} core temp`, thermal.coreTempC, 36.1, 37.6);
+      expectInRange(`${when} skin temp`, thermal.skinTempC, 31, 36.5);
+      expect(thermal.skinTempC).toBeLessThan(thermal.coreTempC);
+
+      expectInRange(`${when} glucose`, metab.glucoseMgDl, 70, 100);
+      expectInRange(`${when} insulin`, metab.insulinUUmL, 2, 20);
+      expectInRange(`${when} lactate`, metab.lactateMmolL, 0.5, 2.2);
+      expectInRange(`${when} triglyceride`, metab.triglycerideMgDl, 50, 150);
+
+      expectInRange(`${when} sodium`, renal.sodiumMmolL, 135, 145);
+      expectInRange(`${when} potassium`, renal.potassiumMmolL, 3.5, 5.2);
+      expectInRange(`${when} osmolality`, renal.plasmaOsmolalityMOsm, 275, 300);
+      expectInRange(`${when} GFR`, renal.gfrMlMin, 80, 135);
+      expectInRange(`${when} urine osmolality`, renal.urineOsmolalityMOsm, 50, 1300);
+    }
+  });
+
+  it('produces a day of urine, energy turnover and heat balance of the right magnitude', () => {
+    // A resting adult with no fluid intake still makes 0.5-1.5 L of obligate urine
+    expectInRange('24 h urine mL', res.summary.urineOutputMl, 400, 1800);
+    // Resting expenditure for this subject: BMR 1648 plus waking activity
+    expectInRange('24 h expenditure kcal', res.summary.totalExpenditureKcal, 1700, 2800);
+    const rest = atClock(res, 11);
+    // Heat production and loss track each other closely at rest (≈100 W each)
+    expectInRange('heat production W', rest.vitals.thermal.heatProductionW, 70, 160);
+    expect(Math.abs(rest.vitals.thermal.heatProductionW - rest.vitals.thermal.heatLossW)).toBeLessThan(
+      30,
+    );
+  });
+
+  it('keeps ventilation consistent with the alveolar ventilation equation', () => {
+    // PaCO2 = 863 · VCO2 / VA, and VA = RR · (VT − dead space)
+    const body = computeBodyComposition(DEFAULT_USER_PROFILE);
+    for (const hour of [9, 14, 19]) {
+      const { resp } = atClock(res, hour).vitals;
+      const expectedVa = (resp.respiratoryRateBpm * (resp.tidalVolumeMl - body.deadSpaceMl)) / 1000;
+      expect(resp.alveolarVentilationLMin).toBeCloseTo(expectedVa, 1);
+      expect(resp.alveolarVentilationLMin).toBeLessThan(resp.minuteVentilationLMin);
+    }
+  });
+});
+
+describe('Glucose-insulin dynamics match an oral tolerance test', () => {
+  // 75 g of fast carbohydrate on an empty stomach is the standard OGTT load.
+  const ogtt = run('ogtt', [
+    {
+      id: 'ogtt',
+      type: 'meal',
+      label: 'Glucose load',
+      timeMin: 360,
+      durationMin: 5,
+      mealCarbG: 75,
+      mealGlycemicIndex: 100,
+      mealFatG: 0,
+      mealProteinG: 0,
+      mealWaterMl: 300,
+    } as TimelineEvent,
+  ]);
+
+  const value = (minsAfter: number) => at(ogtt, 360 + minsAfter).vitals.metab;
+
+  it('peaks, clears and returns to baseline on the clinical schedule', () => {
+    const fasting = at(ogtt, 355).vitals.metab;
+    expectInRange('fasting glucose', fasting.glucoseMgDl, 70, 99); // ADA normal
+    expectInRange('fasting insulin', fasting.insulinUUmL, 2, 20);
+
+    // Normal tolerance: peak 120-180 mg/dL somewhere in the first hour
+    const peak = Math.max(...[15, 30, 45, 60].map((m) => value(m).glucoseMgDl));
+    expectInRange('OGTT peak glucose', peak, 120, 185);
+    // 2 h value under 140 mg/dL is the diagnostic cut-off for normal tolerance
+    expectInRange('OGTT 2 h glucose', value(120).glucoseMgDl, 70, 140);
+    // and by 4 h a healthy subject is back near baseline
+    expectInRange('OGTT 4 h glucose', value(240).glucoseMgDl, 65, 105);
+
+    // Insulin peaks after glucose and reaches 40-150 µU/mL for a 75 g load
+    const insulinPeak = Math.max(...[15, 30, 45, 60, 90].map((m) => value(m).insulinUUmL));
+    expectInRange('OGTT peak insulin', insulinPeak, 40, 160);
+    expect(value(240).insulinUUmL).toBeLessThan(insulinPeak * 0.5);
+  });
+
+  it('suppresses lipolysis and ketogenesis while insulin is high, and restores them after', () => {
+    const fasted = at(ogtt, 355).vitals.metab;
+    const fed = value(60);
+    expect(fed.ffaMmolL).toBeLessThan(fasted.ffaMmolL);
+    expect(fed.glucagonPgMl).toBeLessThan(fasted.glucagonPgMl);
+    // Carbohydrate oxidation takes over the fuel mix, lifting RER towards 1.0
+    expect(at(ogtt, 420).vitals.resp.respiratoryExchangeRatio).toBeGreaterThan(
+      at(ogtt, 355).vitals.resp.respiratoryExchangeRatio,
+    );
+  });
+
+  it('grades the response by glycaemic load across real meals', () => {
+    const boba = run('gl-boba', [meal('dessert_boba', 360)]); // 92 g carb at GI 85
+    const salad = run('gl-salad', [meal('salad_chicken', 360)]); // 46 g carb at GI 50, 14 g fibre
+    expect(boba.summary.peakGlucoseMgDl).toBeGreaterThan(salad.summary.peakGlucoseMgDl);
+    // Neither should leave the physiological envelope for a healthy subject
+    expectInRange('boba peak', boba.summary.peakGlucoseMgDl, 110, 190);
+    expectInRange('salad peak', salad.summary.peakGlucoseMgDl, 95, 140);
+    // A healthy person never goes truly hypoglycaemic after a meal
+    expect(boba.summary.minGlucoseMgDl).toBeGreaterThan(54);
+    expect(salad.summary.minGlucoseMgDl).toBeGreaterThan(60);
+  });
+});
+
+describe('Gastric emptying follows the caloric-delivery rule', () => {
+  function halfEmptyingMin(res: SimulationResult, mealMin: number): number {
+    let peak = 0;
+    let peakMin = mealMin;
+    for (let m = mealMin; m <= mealMin + 90; m += STEP_MINUTES) {
+      const fill = at(res, m).organs.stomachFillPct;
+      if (fill > peak) {
+        peak = fill;
+        peakMin = m;
+      }
+    }
+    for (let m = peakMin; m <= mealMin + 600; m += STEP_MINUTES) {
+      if (at(res, m).organs.stomachFillPct <= peak / 2) return m - mealMin;
+    }
+    return Number.POSITIVE_INFINITY;
+  }
+
+  it('empties a fatty meal far more slowly than a light one', () => {
+    const fatty = run('ge-fat', [meal('samgyeopsal_soju', 360)]); // 58 g fat
+    const light = run('ge-light', [meal('warm_water_probiotic', 360)]); // 4 g fat
+    const tHalfFat = halfEmptyingMin(fatty, 360);
+    const tHalfLight = halfEmptyingMin(light, 360);
+
+    // Scintigraphic t½ : light/liquid meals 20-60 min, high-fat solids 90-240 min
+    expectInRange('light meal t½ min', tHalfLight, 15, 90);
+    expectInRange('fatty meal t½ min', tHalfFat, 75, 260);
+    expect(tHalfFat).toBeGreaterThan(tHalfLight + 30);
+  });
+
+  it('holds caloric delivery to the duodenum near its regulated set point', () => {
+    const res = run('ge-rate', [meal('korean_bibimbap', 360)]);
+    const rates: number[] = [];
+    for (let m = 390; m <= 540; m += STEP_MINUTES) {
+      rates.push(at(res, m).vitals.gi.gastricEmptyKcalPerMin);
+    }
+    const mean = rates.reduce((a, b) => a + b, 0) / rates.length;
+    // Healthy duodenal delivery is regulated to roughly 1-4 kcal/min
+    expectInRange('mean kcal/min delivered', mean, 1, 4.5);
+  });
+
+  it('releases bile in proportion to the fat load', () => {
+    const fatty = run('bile-fat', [meal('samgyeopsal_soju', 360)]);
+    const lean = run('bile-lean', [meal('warm_water_probiotic', 360)]);
+    const ejection = (r: SimulationResult) =>
+      100 - Math.min(...[30, 60, 90, 120].map((m) => at(r, 360 + m).vitals.gi.bileAcidPoolPct));
+    // Gallbladder ejection fraction after a fatty meal is normally >50%; a near fat-free
+    // meal produces only a token contraction.
+    expect(ejection(fatty)).toBeGreaterThan(45);
+    expect(ejection(lean)).toBeLessThan(ejection(fatty) - 15);
+    expect(Math.max(...[30, 60].map((m) => at(fatty, 360 + m).vitals.gi.cckRelative))).toBeGreaterThan(
+      Math.max(...[30, 60].map((m) => at(lean, 360 + m).vitals.gi.cckRelative)) + 20,
+    );
+  });
+});
+
+describe('Ethanol kinetics follow Widmark and ALDH2 genetics', () => {
+  const soju = run('etoh', [meal('samgyeopsal_soju', 360)]); // 28 g ethanol with food
+
+  it('peaks and clears at the measured whole-body rate', () => {
+    // Widmark ceiling: C = A /(r · W) = 28 /(0.68 · 70) = 0.059 %BAC with no elimination and
+    // no food; eaten with a fatty meal the observed peak is roughly half to two-thirds of it.
+    expectInRange('peak BAC %', soju.summary.peakBloodAlcoholPct, 0.02, 0.055);
+
+    const series = soju.steps
+      .map((s, i) => ({ min: i * STEP_MINUTES, bac: s.vitals.metab.bloodAlcoholPct }))
+      .filter((p) => p.min >= 360);
+    const peak = series.reduce((a, b) => (b.bac > a.bac ? b : a));
+    // Absorption peak lands 30-120 min after drinking when taken with food
+    expectInRange('time to peak BAC min', peak.min - 360, 25, 150);
+
+    // Elimination is zero-order: 0.10-0.20 g/L per hour, i.e. 0.010-0.020 %BAC per hour
+    // Measured over the hour *after* absorption has finished, so residual uptake from the
+    // gut is not netting off against elimination.
+    const postAbsorptive = series.find((p) => p.min === peak.min + 60);
+    const anHourOn = series.find((p) => p.min === peak.min + 120);
+    expect(postAbsorptive).toBeDefined();
+    expect(anHourOn).toBeDefined();
+    const perHour = (postAbsorptive as { bac: number }).bac - (anHourOn as { bac: number }).bac;
+    expectInRange('%BAC cleared per hour', perHour, 0.008, 0.022);
+    expectInRange('hours to sober', soju.summary.hoursToSoberH, 1, 6);
+  });
+
+  it('separates ALDH2 genotypes the way the flushing phenotype does', () => {
+    const peakAcet = (activity: UserProfile['aldh2']) => {
+      const r = run(
+        `aldh2-${activity}`,
+        [meal('samgyeopsal_soju', 360)],
+        {},
+        { ...DEFAULT_USER_PROFILE, aldh2: activity },
+      );
+      return Math.max(...r.steps.map((s) => s.vitals.metab.acetaldehydeUmolL));
+    };
+    const normal = peakAcet('normal');
+    const intermediate = peakAcet('intermediate');
+    const deficient = peakAcet('deficient');
+
+    // Wild-type holds acetaldehyde near a few µmol/L; ALDH2*1/*2 heterozygotes reach the
+    // mid-teens to twenties; *2/*2 homozygotes several times that.
+    expectInRange('ALDH2 normal peak', normal, 1, 8);
+    expectInRange('ALDH2 heterozygote peak', intermediate, 10, 30);
+    expect(deficient).toBeGreaterThan(intermediate * 1.8);
+
+    const flush = (activity: UserProfile['aldh2']) =>
+      run(
+        `flush-${activity}`,
+        [meal('samgyeopsal_soju', 360)],
+        {},
+        { ...DEFAULT_USER_PROFILE, aldh2: activity },
+      ).steps.reduce((m, s) => Math.max(m, s.vitals.thermal.facialFlushPct), 0);
+    expect(flush('deficient')).toBeGreaterThan(flush('normal') + 15);
+  });
+});
+
+describe('Circadian and sleep regulation', () => {
+  const res = run('circadian');
+
+  it('puts the temperature nadir before waking and the peak in the late afternoon', () => {
+    let coldest = { t: '', c: 99 };
+    let hottest = { t: '', c: 0 };
+    for (const s of res.steps) {
+      const c = s.vitals.thermal.coreTempC;
+      if (c < coldest.c) coldest = { t: s.clockLabel, c };
+      if (c > hottest.c) hottest = { t: s.clockLabel, c };
+    }
+    const hour = (label: string) => Number(label.slice(0, 2));
+    expect(hour(coldest.t)).toBeGreaterThanOrEqual(2);
+    expect(hour(coldest.t)).toBeLessThanOrEqual(7);
+    expect(hour(hottest.t)).toBeGreaterThanOrEqual(14);
+    expect(hour(hottest.t)).toBeLessThanOrEqual(21);
+    // The circadian amplitude of core temperature is a few tenths of a degree
+    expectInRange('circadian temperature swing', hottest.c - coldest.c, 0.3, 1.2);
+  });
+
+  it('reproduces the cortisol awakening response and the evening melatonin rise', () => {
+    const waking = atClock(res, 7).vitals.neuro.cortisolNmolL;
+    const afternoon = atClock(res, 16).vitals.neuro.cortisolNmolL;
+    const midnight = atClock(res, 0).vitals.neuro.cortisolNmolL;
+    // Morning peak 300-700 nmol/L falling to a late-evening trough under 150
+    expectInRange('morning cortisol', waking, 250, 700);
+    expect(afternoon).toBeLessThan(waking);
+    expect(midnight).toBeLessThan(afternoon);
+    expectInRange('midnight cortisol', midnight, 20, 180);
+
+    const evening = atClock(res, 22).vitals.neuro.melatoninPgMl;
+    const noon = atClock(res, 12).vitals.neuro.melatoninPgMl;
+    expect(noon).toBeLessThan(10); // daytime melatonin is near zero
+    expect(evening).toBeGreaterThan(noon + 10); // DLMO has passed by 22:00
+  });
+
+  it('builds sleep pressure across the day and discharges it overnight', () => {
+    const morning = atClock(res, 8).vitals.neuro.sleepPressure;
+    const night = atClock(res, 23).vitals.neuro.sleepPressure;
+    const afterSleep = atClock(res, 5).vitals.neuro.sleepPressure;
+    expect(night).toBeGreaterThan(morning);
+    expect(afterSleep).toBeLessThan(night);
+    for (const s of res.steps) {
+      expectInRange('KSS', s.vitals.neuro.kssScore, 1, 9);
+      expectInRange('reaction time ms', s.vitals.neuro.reactionTimeMs, 180, 800);
+    }
+  });
+
+  it('clears caffeine with a half-life of about five hours', () => {
+    const coffee = run('caffeine', [
+      { id: 'c', type: 'caffeine', label: 'Coffee', timeMin: 120, durationMin: 10, caffeineMg: 200 },
+    ]);
+    const occupancy = (m: number) => at(coffee, m).vitals.neuro.caffeineOccupancyPct;
+    const peakMin = [150, 165, 180, 195, 210, 240].reduce((a, b) =>
+      occupancy(b) > occupancy(a) ? b : a,
+    );
+    // Plasma caffeine peaks 30-90 min after an oral dose
+    expectInRange('time to peak caffeine', peakMin - 120, 25, 100);
+    const peak = occupancy(peakMin);
+    // Receptor occupancy is a saturating function of plasma concentration, so it decays more
+    // slowly than the drug itself: one plasma half-life (~5 h) leaves most of the blockade in
+    // place, and it takes roughly two before occupancy has halved. Both are asserted so the
+    // test still pins the clearance rate rather than merely its direction.
+    expectInRange('occupancy left after 5 h', occupancy(peakMin + 300) / peak, 0.55, 0.9);
+    expectInRange('occupancy left after 10 h', occupancy(peakMin + 600) / peak, 0.2, 0.6);
+    // and it holds alertness up: sleepiness that evening is lower than without it
+    const plain = run('no-caffeine');
+    expect(atClock(coffee, 21).vitals.neuro.kssScore).toBeLessThanOrEqual(
+      atClock(plain, 21).vitals.neuro.kssScore,
+    );
+  });
+});
+
+describe('Exercise, thermoregulation and environment', () => {
+  it('mounts a proportionate cardiorespiratory response to activity', () => {
+    const walk = run('walk', [
+      { id: 'w', type: 'movement', label: 'Walk', timeMin: 420, durationMin: 40, movementPulse: 0.8 },
+    ]);
+    const rest = atClock(walk, 12).vitals;
+    const work = at(walk, 450).vitals;
+
+    expect(work.cardio.heartRateBpm).toBeGreaterThan(rest.cardio.heartRateBpm + 15);
+    expect(work.cardio.heartRateBpm).toBeLessThan(
+      computeBodyComposition(DEFAULT_USER_PROFILE).hrMaxBpm,
+    );
+    expect(work.cardio.cardiacOutputLMin).toBeGreaterThan(rest.cardio.cardiacOutputLMin + 1.5);
+    expect(work.resp.minuteVentilationLMin).toBeGreaterThan(rest.resp.minuteVentilationLMin + 4);
+    // Ventilation stays coupled to CO2 production, so PaCO2 is defended during steady work
+    expectInRange('exercise PaCO2', work.resp.paCo2MmHg, 33, 45);
+    expectInRange('exercise SpO2', work.resp.spo2Pct, 93, 100);
+    expect(work.thermal.coreTempC).toBeGreaterThan(rest.thermal.coreTempC);
+    expect(work.thermal.coreTempC).toBeLessThan(39);
+    // Recovery: heart rate returns towards rest within half an hour of stopping
+    expect(at(walk, 490).vitals.cardio.heartRateBpm).toBeLessThan(
+      work.cardio.heartRateBpm - 10,
+    );
+  });
+
+  it('defends core temperature differently in heat, humidity and cold', () => {
+    const hot = run('hot', [], { ambientTempC: 34, relativeHumidityPct: 75 });
+    const mild = run('mild', [], { ambientTempC: 22, relativeHumidityPct: 45 });
+    const cold = run('cold', [], { ambientTempC: 8, relativeHumidityPct: 45, clothingClo: 1.0 });
+
+    const pick = (r: SimulationResult) => atClock(r, 15).vitals.thermal;
+    expect(pick(hot).sweatRateGMin).toBeGreaterThan(pick(mild).sweatRateGMin);
+    expect(pick(hot).skinBloodFlowPct).toBeGreaterThan(pick(mild).skinBloodFlowPct);
+    expect(pick(hot).skinTempC).toBeGreaterThan(pick(mild).skinTempC);
+    expect(pick(cold).skinTempC).toBeLessThan(pick(mild).skinTempC);
+    expect(pick(cold).shiveringPct).toBeGreaterThanOrEqual(pick(mild).shiveringPct);
+
+    // Core temperature is the regulated variable: it moves far less than the load does
+    for (const r of [hot, mild, cold]) {
+      for (const s of r.steps) expectInRange('core temp under load', s.vitals.thermal.coreTempC, 35.8, 38.5);
+    }
+    // Humid heat blunts evaporative cooling, so the same sweat buys less heat loss
+    const humid = run('humid', [], { ambientTempC: 34, relativeHumidityPct: 95 });
+    expect(atClock(humid, 15).vitals.thermal.coreTempC).toBeGreaterThan(
+      atClock(hot, 15).vitals.thermal.coreTempC - 0.01,
+    );
+  });
+
+  it('desaturates with altitude by the amount the alveolar gas equation predicts', () => {
+    const seaLevel = run('sea', [], { altitudeM: 0 });
+    const mountain = run('alt', [], { altitudeM: 3000 });
+    const low = atClock(seaLevel, 12).vitals.resp;
+    const high = atClock(mountain, 12).vitals.resp;
+    expectInRange('sea-level SpO2', low.spo2Pct, 95, 100);
+    // At 3000 m barometric pressure is ~700 hPa and resting SpO2 falls to the high 80s/low 90s
+    expectInRange('3000 m SpO2', high.spo2Pct, 85, 95);
+    expect(high.paO2MmHg).toBeLessThan(low.paO2MmHg - 15);
+    // Hypoxic ventilatory drive lowers PaCO2
+    expect(high.paCo2MmHg).toBeLessThanOrEqual(low.paCo2MmHg);
+  });
+});
+
+describe('Spinal loading follows the Nachemson/Wilke pressure ladder', () => {
+  it('ranks postures by disc pressure the way in-vivo measurements do', () => {
+    const upright = run('spine-stand', [
+      { id: 'p', type: 'posture', label: 'Upright', timeMin: 180, durationMin: 300, neckAngleDeg: 5, slouchFactor: 0.05 },
+    ]);
+    const seated = run('spine-sit', [
+      { id: 'p', type: 'posture', label: 'Seated', timeMin: 180, durationMin: 300, neckAngleDeg: 15, slouchFactor: 0.3 },
+    ]);
+    const slouched = run('spine-slouch', [
+      { id: 'p', type: 'posture', label: 'Slouched', timeMin: 180, durationMin: 300, neckAngleDeg: 45, slouchFactor: 0.95 },
+    ]);
+    const pressure = (r: SimulationResult) => at(r, 300).vitals.msk.discPressureMPa;
+
+    expect(pressure(upright)).toBeLessThan(pressure(seated));
+    expect(pressure(seated)).toBeLessThan(pressure(slouched));
+    // Wilke's in-vivo L4/L5 range: ~0.5 MPa standing, ~0.5-0.8 sitting, ~1.1-1.8 slouched
+    expectInRange('standing disc pressure MPa', pressure(upright), 0.3, 0.8);
+    expectInRange('slouched disc pressure MPa', pressure(slouched), 0.8, 2.3);
+
+    // Forward head posture multiplies the cervical moment several-fold
+    const neckMoment = (r: SimulationResult) => at(r, 300).vitals.msk.cervicalMomentNm;
+    expect(neckMoment(slouched)).toBeGreaterThan(neckMoment(upright) * 2.5);
+    expectInRange('cervical extensor force N', at(slouched, 300).vitals.msk.cervicalExtensorForceN, 40, 450);
+  });
+
+  it('loses and recovers stature over the day like a real spine', () => {
+    const res = run('stature', [
+      { id: 'p', type: 'posture', label: 'Desk', timeMin: 60, durationMin: 840, neckAngleDeg: 25, slouchFactor: 0.5 },
+    ]);
+    // Diurnal variation in standing height is roughly 15-20 mm, most of it recovered in bed
+    expectInRange('peak stature loss mm', res.summary.staturalLossMm, 8, 25);
+    const beforeBed = atClock(res, 22).vitals.msk.staturalLossMm;
+    const onWaking = atClock(res, 5).vitals.msk.staturalLossMm;
+    expect(onWaking).toBeLessThan(beforeBed * 0.6);
+  });
+
+  it('fatigues and recovers muscle according to the three-compartment model', () => {
+    const sustained = run('fatigue', [
+      { id: 'p', type: 'posture', label: 'Static', timeMin: 180, durationMin: 420, neckAngleDeg: 26, slouchFactor: 0.45 },
+    ]);
+    const withBreaks = run('breaks', [
+      { id: 'p', type: 'posture', label: 'Static', timeMin: 180, durationMin: 420, neckAngleDeg: 26, slouchFactor: 0.45 },
+      { id: 'm1', type: 'movement', label: 'Break', timeMin: 300, durationMin: 10, movementPulse: 0.6 },
+      { id: 'm2', type: 'movement', label: 'Break', timeMin: 420, durationMin: 10, movementPulse: 0.6 },
+      { id: 'm3', type: 'movement', label: 'Break', timeMin: 540, durationMin: 10, movementPulse: 0.6 },
+    ]);
+    expect(withBreaks.summary.peakTrapeziusFatiguePct).toBeLessThan(
+      sustained.summary.peakTrapeziusFatiguePct,
+    );
+    // Fatigue accumulates monotonically while the load is held unbroken
+    const early = at(sustained, 240).vitals.msk.trapeziusFatiguePct;
+    const late = at(sustained, 560).vitals.msk.trapeziusFatiguePct;
+    expect(late).toBeGreaterThan(early);
+    for (const s of sustained.steps) {
+      expectInRange('trapezius fatigue', s.vitals.msk.trapeziusFatiguePct, 0, 100);
+      expectInRange('ischemia risk', s.vitals.msk.ischemiaRiskPct, 0, 100);
+    }
+    // Overnight rest clears most of the accumulated fatigue
+    expect(atClock(sustained, 5).vitals.msk.trapeziusFatiguePct).toBeLessThan(late * 0.5);
+  });
+});
+
+describe('Fluid, electrolyte and renal handling', () => {
+  it('matches urine output to water intake', () => {
+    const dry = run('dry');
+    const wet = run('wet', [
+      { id: 'w1', type: 'water', label: 'Water', timeMin: 360, durationMin: 5, waterMl: 600 },
+      { id: 'w2', type: 'water', label: 'Water', timeMin: 540, durationMin: 5, waterMl: 600 },
+      { id: 'w3', type: 'water', label: 'Water', timeMin: 720, durationMin: 5, waterMl: 600 },
+    ]);
+    // 1.8 L of extra intake does not become 1.8 L of extra urine: the water-restricted
+    // subject is running a deficit the kidney is defending, so part of the drink replaces it.
+    expect(wet.summary.urineOutputMl).toBeGreaterThan(dry.summary.urineOutputMl + 600);
+    expectInRange('water-restricted urine mL', dry.summary.urineOutputMl, 400, 900);
+    expectInRange('well-hydrated urine mL', wet.summary.urineOutputMl, 900, 2600);
+    // Drinking dilutes plasma and suppresses ADH and thirst
+    expect(atClock(wet, 14).vitals.renal.plasmaOsmolalityMOsm).toBeLessThan(
+      atClock(dry, 14).vitals.renal.plasmaOsmolalityMOsm,
+    );
+    expect(atClock(wet, 14).vitals.renal.adhRelative).toBeLessThan(
+      atClock(dry, 14).vitals.renal.adhRelative,
+    );
+    // Compared mid-afternoon: by the end of a 24 h day both subjects have gone a whole
+    // night without drinking, so the daily peak says nothing about their intake.
+    expect(atClock(wet, 16).vitals.renal.thirstScore).toBeLessThan(
+      atClock(dry, 16).vitals.renal.thirstScore,
+    );
+    expect(wet.summary.minHydrationPct).toBeGreaterThan(dry.summary.minHydrationPct);
+    // A day with no fluid at all costs 1-2% of body mass and concentrates the urine hard,
+    // but a healthy kidney still defends plasma sodium inside its reference range.
+    expectInRange('dry-day hydration index', dry.summary.minHydrationPct, 75, 95);
+    expectInRange('well-hydrated index', wet.summary.minHydrationPct, 93, 100);
+    expectInRange('dry-day urine osmolality', atClock(dry, 16).vitals.renal.urineOsmolalityMOsm, 700, 1250);
+    // Urine concentration moves the opposite way to volume
+    expect(atClock(wet, 14).vitals.renal.urineOsmolalityMOsm).toBeLessThan(
+      atClock(dry, 14).vitals.renal.urineOsmolalityMOsm,
+    );
+  });
+
+  it('retains water against a salt load without breaching the sodium reference range', () => {
+    const salty = run('salty', [meal('ramen_spicy', 360)]); // ~1950 mg sodium
+    const bland = run('bland', [meal('salad_chicken', 360)]); // ~420 mg sodium
+    expect(atClock(salty, 14).vitals.renal.sodiumExcessMg).toBeGreaterThan(
+      atClock(bland, 14).vitals.renal.sodiumExcessMg + 300,
+    );
+    expect(peakOf(salty, (s) => s.vitals.renal.edemaIndex)).toBeGreaterThan(
+      peakOf(bland, (s) => s.vitals.renal.edemaIndex),
+    );
+    expect(peakOf(salty, (s) => s.vitals.renal.thirstScore)).toBeGreaterThan(
+      peakOf(bland, (s) => s.vitals.renal.thirstScore),
+    );
+    // Plasma sodium itself is defended: it barely moves
+    for (const s of salty.steps) expectInRange('plasma sodium', s.vitals.renal.sodiumMmolL, 134, 146);
+  });
+
+  it('fills and empties the bladder within its physiological capacity', () => {
+    const res = run('bladder', [
+      { id: 'w', type: 'water', label: 'Water', timeMin: 360, durationMin: 5, waterMl: 750 },
+    ]);
+    const body = computeBodyComposition(DEFAULT_USER_PROFILE);
+    let sawFilling = false;
+    for (const s of res.steps) {
+      expectInRange('bladder volume', s.vitals.renal.bladderVolumeMl, 0, body.bladderCapacityMl);
+      expectInRange('urge', s.vitals.renal.bladderUrgePct, 0, 100);
+      if (s.vitals.renal.bladderVolumeMl > 200) sawFilling = true;
+    }
+    expect(sawFilling).toBe(true);
+  });
+});
+
+describe('Numerical integrity', () => {
+  const scenarios: Array<[string, TimelineEvent[]]> = [
+    ['empty', []],
+    ['ramen', [meal('ramen_spicy', 360)]],
+    ['pork', [meal('samgyeopsal_soju', 1140)]],
+    ['stacked', [
+      meal('korean_bibimbap', 420),
+      meal('spicy_tteokbokki', 780),
+      meal('dessert_boba', 900),
+      { id: 'c', type: 'caffeine', label: 'Coffee', timeMin: 120, durationMin: 10, caffeineMg: 240 },
+      { id: 'p', type: 'posture', label: 'Desk', timeMin: 150, durationMin: 540, neckAngleDeg: 38, slouchFactor: 0.7 },
+      { id: 'm', type: 'movement', label: 'Gym', timeMin: 1000, durationMin: 45, movementPulse: 0.9 },
+      { id: 's', type: 'stress', label: 'Deadline', timeMin: 600, durationMin: 180, stressLevel: 0.85 },
+    ]],
+  ];
+
+  it.each(scenarios)('emits 289 finite, well-ordered steps for the %s day', (_name, events) => {
+    const res = run(`integrity-${_name}`, events);
+    expect(res.steps).toHaveLength(289);
+
+    res.steps.forEach((step, index) => {
+      expect(step.timeMin).toBe(index * STEP_MINUTES);
+      const walk = (value: unknown, path: string): void => {
+        if (typeof value === 'number') {
+          expect(Number.isFinite(value), `${path} = ${value}`).toBe(true);
+        } else if (value && typeof value === 'object') {
+          for (const [k, v] of Object.entries(value)) walk(v, `${path}.${k}`);
+        }
+      };
+      walk(step, `step@${step.clockLabel}`);
+    });
+    walkFinite(res.summary, 'summary');
+    walkFinite(res.longTerm, 'longTerm');
+  });
+
+  it('is deterministic', () => {
+    const a = run('det', [meal('ramen_spicy', 360)]);
+    const b = run('det', [meal('ramen_spicy', 360)]);
+    // computeTimeMs is wall-clock, so compare everything else
+    expect(JSON.stringify({ ...a.summary, computeTimeMs: 0 })).toBe(
+      JSON.stringify({ ...b.summary, computeTimeMs: 0 }),
+    );
+    expect(JSON.stringify(a.steps)).toBe(JSON.stringify(b.steps));
+  });
+
+  it('stays in range across the whole plausible profile space', () => {
+    const profiles: UserProfile[] = [
+      { ...DEFAULT_USER_PROFILE, age: 19, weightKg: 52, heightCm: 160, sex: 'female', fitnessLevel: 'athlete' },
+      { ...DEFAULT_USER_PROFILE, age: 78, weightKg: 95, heightCm: 182, sex: 'male', fitnessLevel: 'sedentary' },
+      { ...DEFAULT_USER_PROFILE, age: 45, weightKg: 110, heightCm: 168, sex: 'female', fitnessLevel: 'sedentary' },
+      { ...DEFAULT_USER_PROFILE, age: 30, weightKg: 48, heightCm: 150, sex: 'female', fitnessLevel: 'average' },
+    ];
+    for (const profile of profiles) {
+      const res = runSimulation(
+        profile,
+        scenario('profile-sweep', [meal('ramen_spicy', 360), meal('samgyeopsal_soju', 1080)]),
+      );
+      const tag = `${profile.age}y ${profile.sex} ${profile.weightKg}kg`;
+      for (const s of res.steps) {
+        expectInRange(`${tag} HR`, s.vitals.cardio.heartRateBpm, 38, 190);
+        expectInRange(`${tag} MAP`, s.vitals.cardio.meanArterialPressureMmHg, 60, 125);
+        expectInRange(`${tag} SpO2`, s.vitals.resp.spo2Pct, 88, 100);
+        expectInRange(`${tag} pH`, s.vitals.resp.arterialPh, 7.25, 7.55);
+        expectInRange(`${tag} glucose`, s.vitals.metab.glucoseMgDl, 50, 260);
+        expectInRange(`${tag} core temp`, s.vitals.thermal.coreTempC, 35.5, 39);
+        expectInRange(`${tag} sodium`, s.vitals.renal.sodiumMmolL, 130, 150);
+      }
+      // Calibration must agree with the body model it is handed
+      const cal = calibrateProfile(profile);
+      expect(cal.body?.bmrKcalDay).toBeCloseTo(computeBodyComposition(profile).bmrKcalDay, 3);
+    }
+  });
+});
+
+function walkFinite(value: unknown, path: string): void {
+  if (typeof value === 'number') {
+    expect(Number.isFinite(value), `${path} = ${value}`).toBe(true);
+  } else if (Array.isArray(value)) {
+    value.forEach((v, i) => walkFinite(v, `${path}[${i}]`));
+  } else if (value && typeof value === 'object') {
+    for (const [k, v] of Object.entries(value)) walkFinite(v, `${path}.${k}`);
+  }
+}

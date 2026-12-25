@@ -5,6 +5,7 @@ import type {
   EthnicityGroup,
   UserProfile,
 } from '../types/simulator';
+import { computeBodyComposition, getFitnessMeta } from './physiology/body';
 
 export function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
@@ -82,7 +83,9 @@ export function computeCalibrationDefaults(profile: UserProfile): CalibrationDef
   const bmi = weightKg / (heightM * heightM);
 
   // Master plan Section 3.3: RecoveryMult_age = clamp(1 - 0.006 * (age - 25), 0.55, 1.1)
-  const recoveryMult = clamp(1 - 0.006 * (age - 25), 0.55, 1.1);
+  // v3.0: conditioning level scales tissue recovery capacity on top of the age term.
+  const fit = getFitnessMeta(profile.fitnessLevel);
+  const recoveryMult = clamp((1 - 0.006 * (age - 25)) * fit.recovery, 0.5, 1.25);
 
   const eth = ETHNICITY_META[profile.ethnicityGroup] ?? ETHNICITY_META.other;
   const glucoseSensitivity = eth.glucoseSensDefault;
@@ -141,6 +144,7 @@ export function calibrateProfile(profile: UserProfile): CalibrationResult {
 
   return {
     ...defaults,
+    body: computeBodyComposition(profile),
     glucoseSensitivity: hasGlucoseOv
       ? clamp(ov.glucoseSensitivity as number, 0.7, 1.5)
       : defaults.glucoseSensitivity,
@@ -163,9 +167,18 @@ export function calibrateProfile(profile: UserProfile): CalibrationResult {
   };
 }
 
+// There are only 1440 possible labels and a simulation asks for the same 289 of them every
+// run, so they are built once and handed out thereafter — string formatting in the emit path
+// was a surprising share of the garbage a re-simulation produced.
+const clockLabels: (string | undefined)[] = new Array(1440);
+
 export function formatSimTime(minutesSince06: number): string {
-  const total = ((Math.round(minutesSince06) + 360) % 1440 + 1440) % 1440;
+  const total = (((Math.round(minutesSince06) + 360) % 1440) + 1440) % 1440;
+  const cached = clockLabels[total];
+  if (cached !== undefined) return cached;
   const hh = Math.floor(total / 60);
   const mm = total % 60;
-  return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+  const label = `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+  clockLabels[total] = label;
+  return label;
 }

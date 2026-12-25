@@ -133,20 +133,79 @@ const ORGAN_META: Record<
       desc: '고나트륨 식사 후 삼투 여과 부하와 체액 저류가 상승하고, 알코올은 이뇨 탈수를 유발합니다.',
     }),
   },
+  bladder: {
+    name: '방광',
+    en: 'Bladder',
+    getStat: (s) => ({
+      primary: `${s.vitals.renal.bladderVolumeMl} ml`,
+      sub: `요의 ${s.vitals.renal.bladderUrgePct}% · 요flow ${s.vitals.renal.urineFlowMlMin.toFixed(2)} ml/분`,
+      pct: s.vitals.renal.bladderUrgePct,
+      color: s.vitals.renal.bladderUrgePct > 70 ? '#e6a23c' : '#5aa9c7',
+      desc: '신장의 삼투 배설량과 ADH가 소변 농축도를 정하고, 방광은 약 400~500 ml에서 강한 요의를 일으킵니다. 카페인·알코올은 ADH를 억제해 이뇨를 촉진합니다.',
+    }),
+  },
+  brain: {
+    name: '뇌 · 각성',
+    en: 'Brain',
+    getStat: (s) => ({
+      primary: `KSS ${s.vitals.neuro.kssScore.toFixed(1)}`,
+      sub: `수면압 ${(s.vitals.neuro.sleepPressure * 100).toFixed(0)}% · 반응속도 ${s.vitals.neuro.reactionTimeMs} ms`,
+      pct: s.vitals.neuro.sleepPressure * 100,
+      color: getBioThermalHex(s.vitals.neuro.sleepPressure * 100),
+      desc: 'Borbély 2-process 모델: 항상성 수면압(S)과 일주기 각성리듬(C)의 차이가 졸림을 결정합니다. 카페인은 아데노신 수용체를 경쟁적으로 가릴 뿐 수면압 자체를 낮추지 못합니다.',
+    }),
+  },
+  vessels: {
+    name: '혈관 · 혈압',
+    en: 'Vasculature',
+    getStat: (s) => ({
+      primary: `${s.vitals.cardio.systolicBpMmHg}/${s.vitals.cardio.diastolicBpMmHg}`,
+      sub: `MAP ${s.vitals.cardio.meanArterialPressureMmHg} · SVR ${s.vitals.cardio.systemicResistanceMmHgMinL.toFixed(1)} · CO ${s.vitals.cardio.cardiacOutputLMin.toFixed(1)} L/분`,
+      pct: Math.min(100, ((s.vitals.cardio.systolicBpMmHg - 90) / 70) * 100),
+      color: getBioThermalHex(Math.min(100, ((s.vitals.cardio.systolicBpMmHg - 100) / 60) * 100)),
+      desc: 'MAP = 심박출량 × 말초혈관저항. 압수용체 반사가 설정점을 지키려 심박·혈관긴장을 조절하고, 식후 내장 혈류·탈수·교감신경이 이 균형을 흔듭니다.',
+    }),
+  },
+  skin: {
+    name: '피부 · 체온조절',
+    en: 'Skin',
+    getStat: (s) => ({
+      primary: `${s.vitals.thermal.skinTempC.toFixed(1)}°C`,
+      sub: `심부 ${s.vitals.thermal.coreTempC.toFixed(2)}°C · 피부혈류 ${s.vitals.thermal.skinBloodFlowPct}% · 발한 ${s.vitals.thermal.sweatRateGMin.toFixed(2)} g/분`,
+      pct: Math.min(100, Math.max(0, (s.vitals.thermal.coreTempC - 36.2) * 90)),
+      color: getBioThermalHex(Math.min(100, Math.max(0, (s.vitals.thermal.coreTempC - 36.3) * 100))),
+      desc: '심부-피부 열전도와 의복·공기 단열저항으로 열을 버립니다. 식사유발열·알코올 혈관확장·캡사이신이 피부 혈류와 발한을 늘립니다.',
+    }),
+  },
   cervical_spine: {
     name: '경추 · 승모근',
     en: 'Cervical Spine',
     getStat: (s) => ({
       primary: `${s.effectiveNeckAngleDeg.toFixed(1)}°`,
-      sub: `유효하중 ${s.effectiveHeadWeightKg.toFixed(1)} kg · 승모근 ${Math.round(s.trapeziusLoad)}`,
+      sub: `C7 압축 ${s.vitals.msk.c7CompressiveLoadN} N · 승모근 피로 ${s.vitals.msk.trapeziusFatiguePct}%`,
       pct: s.cervicalLoad,
       color: getBioThermalHex(s.cervicalLoad),
-      desc: '식곤증·피로가 누적되면 경추가 앞으로 기울며 유효 하중이 중립(5kg) 대비 최대 27kg까지 증가합니다.',
+      desc: '식곤증·피로가 누적되면 경추가 앞으로 기울며 유효 하중이 중립(5kg) 대비 최대 27kg까지 증가합니다. 근피로는 Xia & Frey Law 3구획 운동단위 모델로 계산합니다.',
+    }),
+  },
+  lumbar_spine: {
+    name: '요추 추간판',
+    en: 'Lumbar Disc',
+    getStat: (s) => ({
+      primary: `${s.vitals.msk.discPressureMPa.toFixed(2)} MPa`,
+      sub: `L4/L5 압축 ${s.vitals.msk.l4l5CompressiveLoadN} N · 신장감소 ${s.vitals.msk.staturalLossMm.toFixed(1)} mm`,
+      pct: Math.min(100, (s.vitals.msk.discPressureMPa / 1.6) * 100),
+      color: getBioThermalHex(Math.min(100, (s.vitals.msk.discPressureMPa / 1.5) * 100)),
+      desc: 'Nachemson·Wilke의 생체 내 추간판 내압 사다리: 직립 ≈0.5 MPa, 바른 착석 ≈0.6 MPa, 구부정한 착석 ≈1.1 MPa. 지속 하중은 수핵 수분을 밀어내 하루 약 19 mm의 신장 감소를 만듭니다.',
     }),
   },
 };
 
 const LIST_ORDER: InspectableOrganId[] = [
+  'brain',
+  'heart',
+  'vessels',
+  'lungs',
   'stomach',
   'liver',
   'gallbladder',
@@ -154,8 +213,174 @@ const LIST_ORDER: InspectableOrganId[] = [
   'small_intestine',
   'colon',
   'kidneys',
+  'bladder',
+  'skin',
   'cervical_spine',
+  'lumbar_spine',
 ];
+
+/**
+ * Reference ranges are the usual adult resting clinical intervals; the tile turns amber
+ * outside them and red when far outside, so the simulated body can be read like a monitor.
+ */
+interface VitalTile {
+  key: string;
+  label: string;
+  unit: string;
+  low: number;
+  high: number;
+  get: (s: BioStepState) => { value: number; text: string };
+}
+
+const VITAL_TILES: VitalTile[] = [
+  {
+    key: 'bp',
+    label: '혈압',
+    unit: ' mmHg',
+    low: 90,
+    high: 130,
+    get: (s) => ({
+      value: s.vitals.cardio.systolicBpMmHg,
+      text: `${s.vitals.cardio.systolicBpMmHg}/${s.vitals.cardio.diastolicBpMmHg}`,
+    }),
+  },
+  {
+    key: 'hr',
+    label: '심박수',
+    unit: ' bpm',
+    low: 50,
+    high: 100,
+    get: (s) => ({ value: s.vitals.cardio.heartRateBpm, text: `${s.vitals.cardio.heartRateBpm}` }),
+  },
+  {
+    key: 'spo2',
+    label: 'SpO₂',
+    unit: ' %',
+    low: 95,
+    high: 100,
+    get: (s) => ({ value: s.vitals.resp.spo2Pct, text: s.vitals.resp.spo2Pct.toFixed(1) }),
+  },
+  {
+    key: 'rr',
+    label: '호흡수',
+    unit: ' /분',
+    low: 12,
+    high: 20,
+    get: (s) => ({
+      value: s.vitals.resp.respiratoryRateBpm,
+      text: s.vitals.resp.respiratoryRateBpm.toFixed(1),
+    }),
+  },
+  {
+    key: 'paco2',
+    label: 'PaCO₂',
+    unit: ' mmHg',
+    low: 35,
+    high: 45,
+    get: (s) => ({ value: s.vitals.resp.paCo2MmHg, text: s.vitals.resp.paCo2MmHg.toFixed(1) }),
+  },
+  {
+    key: 'ph',
+    label: '동맥혈 pH',
+    unit: '',
+    low: 7.35,
+    high: 7.45,
+    get: (s) => ({ value: s.vitals.resp.arterialPh, text: s.vitals.resp.arterialPh.toFixed(2) }),
+  },
+  {
+    key: 'glu',
+    label: '혈당',
+    unit: ' mg/dL',
+    low: 70,
+    high: 140,
+    get: (s) => ({ value: s.vitals.metab.glucoseMgDl, text: s.vitals.metab.glucoseMgDl.toFixed(0) }),
+  },
+  {
+    key: 'ins',
+    label: '인슐린',
+    unit: ' µU/mL',
+    low: 2,
+    high: 25,
+    get: (s) => ({ value: s.vitals.metab.insulinUUmL, text: s.vitals.metab.insulinUUmL.toFixed(1) }),
+  },
+  {
+    key: 'core',
+    label: '심부 체온',
+    unit: ' °C',
+    low: 36.1,
+    high: 37.5,
+    get: (s) => ({ value: s.vitals.thermal.coreTempC, text: s.vitals.thermal.coreTempC.toFixed(2) }),
+  },
+  {
+    key: 'na',
+    label: '혈중 Na⁺',
+    unit: ' mmol/L',
+    low: 135,
+    high: 145,
+    get: (s) => ({ value: s.vitals.renal.sodiumMmolL, text: s.vitals.renal.sodiumMmolL.toFixed(1) }),
+  },
+  {
+    key: 'osm',
+    label: '혈장 삼투압',
+    unit: ' mOsm',
+    low: 275,
+    high: 295,
+    get: (s) => ({
+      value: s.vitals.renal.plasmaOsmolalityMOsm,
+      text: s.vitals.renal.plasmaOsmolalityMOsm.toFixed(0),
+    }),
+  },
+  {
+    key: 'hrv',
+    label: 'HRV (RMSSD)',
+    unit: ' ms',
+    low: 20,
+    high: 90,
+    get: (s) => ({ value: s.vitals.cardio.hrvRmssdMs, text: `${s.vitals.cardio.hrvRmssdMs}` }),
+  },
+  {
+    key: 'bac',
+    label: '혈중알코올',
+    unit: ' %',
+    low: 0,
+    high: 0.03,
+    get: (s) => ({
+      value: s.vitals.metab.bloodAlcoholPct,
+      text: s.vitals.metab.bloodAlcoholPct.toFixed(3),
+    }),
+  },
+  {
+    key: 'lactate',
+    label: '젖산',
+    unit: ' mmol/L',
+    low: 0.5,
+    high: 2.2,
+    get: (s) => ({ value: s.vitals.metab.lactateMmolL, text: s.vitals.metab.lactateMmolL.toFixed(2) }),
+  },
+  {
+    key: 'cort',
+    label: '코르티솔',
+    unit: ' nmol/L',
+    low: 80,
+    high: 500,
+    get: (s) => ({ value: s.vitals.neuro.cortisolNmolL, text: `${s.vitals.neuro.cortisolNmolL}` }),
+  },
+  {
+    key: 'disc',
+    label: 'L4/L5 내압',
+    unit: ' MPa',
+    low: 0.1,
+    high: 0.8,
+    get: (s) => ({ value: s.vitals.msk.discPressureMPa, text: s.vitals.msk.discPressureMPa.toFixed(2) }),
+  },
+];
+
+function rangeStatus(value: number, low: number, high: number): 'ok' | 'warn' | 'alert' {
+  if (value >= low && value <= high) return 'ok';
+  const span = Math.max(1e-6, high - low);
+  const excess = value < low ? (low - value) / span : (value - high) / span;
+  return excess > 0.35 ? 'alert' : 'warn';
+}
 
 export const OrganInspector: React.FC<OrganInspectorProps> = ({
   step,
@@ -211,6 +436,31 @@ export const OrganInspector: React.FC<OrganInspectorProps> = ({
         stomachFillPct={o.stomachFillPct}
       />
 
+      {/* Clinical vital signs — reference-range coded */}
+      <section className="ins-section">
+        <div className="ins-sec-head">
+          <h2>임상 생체 지표 (Clinical Vitals)</h2>
+        </div>
+        <div className="vital-grid">
+          {VITAL_TILES.map((t) => {
+            const v = t.get(step);
+            const status = rangeStatus(v.value, t.low, t.high);
+            return (
+              <div key={t.key} className={`vital-tile vt-${status}`}>
+                <span className="vital-label">{t.label}</span>
+                <strong className="tabular vital-value">
+                  {v.text}
+                  <em>{t.unit}</em>
+                </strong>
+                <span className="vital-ref tabular">
+                  {t.low}–{t.high}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
       {/* Systemic Vitals 2x2 Summary */}
       <div className="sys-grid">
         <div className="sys-tile">
@@ -234,6 +484,19 @@ export const OrganInspector: React.FC<OrganInspectorProps> = ({
           <strong className="tabular">
             {o.bodyTempDeltaC >= 0 ? '+' : ''}
             {o.bodyTempDeltaC.toFixed(2)}°C / {Math.round(o.facialFlushPct)}%
+          </strong>
+        </div>
+        <div className="sys-tile">
+          <span>에너지 수지</span>
+          <strong className="tabular">
+            {step.vitals.metab.energyBalanceKcal >= 0 ? '+' : ''}
+            {step.vitals.metab.energyBalanceKcal} kcal
+          </strong>
+        </div>
+        <div className="sys-tile">
+          <span>호흡교환율 (RER)</span>
+          <strong className="tabular">
+            {step.vitals.resp.respiratoryExchangeRatio.toFixed(2)} · 탄수 {step.vitals.metab.carbOxidationPct}%
           </strong>
         </div>
       </div>

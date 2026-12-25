@@ -47,7 +47,12 @@ const ORGAN_LABELS: Record<InspectableOrganId, string> = {
   small_intestine: '소장',
   colon: '대장',
   kidneys: '신장',
+  bladder: '방광',
+  brain: '뇌 · 각성',
+  vessels: '혈관 · 혈압',
+  skin: '피부 · 체온조절',
   cervical_spine: '경추 · 승모근',
+  lumbar_spine: '요추 추간판',
 };
 
 const STAGE_LABELS: Record<string, string> = {
@@ -120,8 +125,18 @@ function getOrganFocusPose(
       return { pos: [0.04, baseY - 0.02, 1.08], target: [0.0, baseY - 0.06, 0.03] };
     case 'kidneys':
       return { pos: [0.18, baseY + 0.02, -1.04], target: [0.0, baseY - 0.02, -0.02] };
+    case 'bladder':
+      return { pos: [0.1, baseY - 0.2, 0.9], target: [0.0, baseY - 0.24, 0.03] };
+    case 'brain':
+      return { pos: [0.52, baseY + 0.62, 0.78], target: [0.0, baseY + 0.56, 0.0] };
+    case 'vessels':
+      return { pos: [0.3, baseY + 0.2, 1.3], target: [0.0, baseY + 0.12, 0.0] };
+    case 'skin':
+      return { pos: [0.0, baseY + 0.16, 1.9], target: [0.0, baseY + 0.1, 0.0] };
     case 'cervical_spine':
       return { pos: [1.05, baseY + 0.42, 0.18], target: [0.0, baseY + 0.36, 0.01] };
+    case 'lumbar_spine':
+      return { pos: [1.0, baseY - 0.08, 0.2], target: [0.0, baseY - 0.12, -0.02] };
   }
 }
 

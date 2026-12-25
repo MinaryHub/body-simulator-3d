@@ -15,6 +15,12 @@ export interface FoodPreset {
   mealSodiumMg: number;
   mealSpiciness: number;
   mealAlcoholG: number;
+  /** v3.0 absolute macros — drive caloric gastric emptying and portal glucose appearance. */
+  mealCarbG: number;
+  mealGlycemicIndex: number;
+  mealFatG: number;
+  mealWaterMl: number;
+  mealKcal: number;
   pairedWaterMl?: number;
   pairedCaffeineMg?: number;
 }
@@ -35,6 +41,11 @@ export const FOOD_PRESETS: FoodPreset[] = [
     mealSodiumMg: 1950,
     mealSpiciness: 0.8,
     mealAlcoholG: 0,
+    mealCarbG: 124,
+    mealGlycemicIndex: 70,
+    mealFatG: 21,
+    mealWaterMl: 380,
+    mealKcal: 750,
   },
   {
     id: 'samgyeopsal_soju',
@@ -51,6 +62,11 @@ export const FOOD_PRESETS: FoodPreset[] = [
     mealSodiumMg: 1150,
     mealSpiciness: 0.15,
     mealAlcoholG: 28,
+    mealCarbG: 22,
+    mealGlycemicIndex: 62,
+    mealFatG: 58,
+    mealWaterMl: 320,
+    mealKcal: 980,
   },
   {
     id: 'salad_chicken',
@@ -67,6 +83,11 @@ export const FOOD_PRESETS: FoodPreset[] = [
     mealSodiumMg: 420,
     mealSpiciness: 0,
     mealAlcoholG: 0,
+    mealCarbG: 46,
+    mealGlycemicIndex: 50,
+    mealFatG: 11,
+    mealWaterMl: 285,
+    mealKcal: 451,
   },
   {
     id: 'dessert_boba',
@@ -83,6 +104,11 @@ export const FOOD_PRESETS: FoodPreset[] = [
     mealSodiumMg: 180,
     mealSpiciness: 0,
     mealAlcoholG: 0,
+    mealCarbG: 92,
+    mealGlycemicIndex: 85,
+    mealFatG: 12,
+    mealWaterMl: 255,
+    mealKcal: 496,
   },
   {
     id: 'korean_bibimbap',
@@ -99,6 +125,11 @@ export const FOOD_PRESETS: FoodPreset[] = [
     mealSodiumMg: 980,
     mealSpiciness: 0.35,
     mealAlcoholG: 0,
+    mealCarbG: 88,
+    mealGlycemicIndex: 62,
+    mealFatG: 18,
+    mealWaterMl: 300,
+    mealKcal: 610,
   },
   {
     id: 'spicy_tteokbokki',
@@ -115,6 +146,11 @@ export const FOOD_PRESETS: FoodPreset[] = [
     mealSodiumMg: 1620,
     mealSpiciness: 0.9,
     mealAlcoholG: 0,
+    mealCarbG: 118,
+    mealGlycemicIndex: 78,
+    mealFatG: 28,
+    mealWaterMl: 230,
+    mealKcal: 780,
   },
   {
     id: 'warm_water_probiotic',
@@ -131,6 +167,11 @@ export const FOOD_PRESETS: FoodPreset[] = [
     mealSodiumMg: 90,
     mealSpiciness: 0,
     mealAlcoholG: 0,
+    mealCarbG: 32,
+    mealGlycemicIndex: 42,
+    mealFatG: 4,
+    mealWaterMl: 300,
+    mealKcal: 208,
     pairedWaterMl: 400,
   },
 ];
@@ -169,6 +210,10 @@ export function createMealEventFromFood(
     mealSodiumMg: preset.mealSodiumMg,
     mealSpiciness: preset.mealSpiciness,
     mealAlcoholG: preset.mealAlcoholG,
+    mealCarbG: preset.mealCarbG,
+    mealGlycemicIndex: preset.mealGlycemicIndex,
+    mealFatG: preset.mealFatG,
+    mealWaterMl: preset.mealWaterMl,
   };
 }
 
@@ -186,5 +231,68 @@ export function getFoodPatchFromPreset(presetId: FoodPresetId): Partial<Timeline
     mealSodiumMg: preset.mealSodiumMg,
     mealSpiciness: preset.mealSpiciness,
     mealAlcoholG: preset.mealAlcoholG,
+    mealCarbG: preset.mealCarbG,
+    mealGlycemicIndex: preset.mealGlycemicIndex,
+    mealFatG: preset.mealFatG,
+    mealWaterMl: preset.mealWaterMl,
   };
+}
+
+export interface ResolvedMealMacros {
+  carbG: number;
+  glycemicIndex: number;
+  fatG: number;
+  proteinG: number;
+  fiberG: number;
+  sodiumMg: number;
+  alcoholG: number;
+  spiciness: number;
+  waterMl: number;
+  bulkMl: number;
+  kcal: number;
+}
+
+/**
+ * Resolves a meal event into absolute macronutrients.
+ *
+ * Events authored before v3.0 only carry a glycemic *load* plus a protein/fat index, so the
+ * missing quantities are reconstructed: the glycemic index is estimated from fibre, fat and
+ * protein content (all three flatten the curve), and available carbohydrate follows from the
+ * definition GL = GI x carbohydrate / 100.
+ */
+export function resolveMealMacros(ev: TimelineEvent): ResolvedMealMacros {
+  const gl = clamp(ev.mealGlycemicLoad ?? 0, 0, 120);
+  const pf = clamp(ev.mealProteinFat ?? 0.35, 0, 1);
+  const volumeG = clamp(ev.mealVolumeG ?? 480, 60, 1200);
+  const fatRatio = clamp(ev.mealFatRatio ?? pf * 0.7, 0, 1);
+  const fiberG = clamp(ev.mealFiberG ?? 4, 0, 30);
+  const proteinG = clamp(ev.mealProteinG ?? Math.round(pf * 40), 0, 90);
+
+  const glycemicIndex = clamp(
+    ev.mealGlycemicIndex ?? 72 - fiberG * 1.1 - fatRatio * 22 - pf * 10,
+    35,
+    95,
+  );
+  const carbG = clamp(ev.mealCarbG ?? (gl * 100) / glycemicIndex, 0, 240);
+  const fatG = clamp(ev.mealFatG ?? volumeG * fatRatio * 0.16, 0, 110);
+  const waterMl = clamp(ev.mealWaterMl ?? volumeG * 0.55, 0, 900);
+  const alcoholG = clamp(ev.mealAlcoholG ?? 0, 0, 80);
+
+  return {
+    carbG,
+    glycemicIndex,
+    fatG,
+    proteinG,
+    fiberG,
+    sodiumMg: clamp(ev.mealSodiumMg ?? 750, 0, 3000),
+    alcoholG,
+    spiciness: clamp(ev.mealSpiciness ?? 0, 0, 1),
+    waterMl,
+    bulkMl: volumeG,
+    kcal: carbG * 4 + proteinG * 4 + fatG * 9 + alcoholG * 7,
+  };
+}
+
+function clamp(v: number, min: number, max: number): number {
+  return v < min ? min : v > max ? max : v;
 }
