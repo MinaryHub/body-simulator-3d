@@ -68,6 +68,8 @@ export interface BodyComposition {
   hematocrit: number;
   /** Haemoglobin concentration, g/dL — sets how much oxygen a litre of blood can carry. */
   hemoglobinGdL: number;
+  /** Visceral adipose mass, kg — the depot that secretes inflammatory cytokines. */
+  visceralFatKg: number;
   glucoseSpaceDl: number;
   insulinSpaceMl: number;
   headMassKg: number;
@@ -377,6 +379,13 @@ export interface NeuroState {
   sleepEfficiencyPct: number;
   /** Plasma growth hormone, µg/L — pulsatile and locked to slow-wave sleep. */
   growthHormoneUgL: number;
+  // ---- Systemic inflammation ----
+  /** Interleukin-6, pg/mL. Healthy adults run 1-5. */
+  il6PgMl: number;
+  /** C-reactive protein, mg/L. Under 1 low risk, 1-3 average, over 3 high. */
+  crpMgL: number;
+  /** Sickness behaviour: the malaise component of fatigue, 0 ~ 100. */
+  sicknessBehaviourPct: number;
 }
 
 /** Tissue-level musculoskeletal loading & fatigue. */

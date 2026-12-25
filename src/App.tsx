@@ -311,6 +311,7 @@ export function App() {
 
         <OrganInspector
           step={activeStep}
+          steps={simA.steps}
           selectedOrgan={selectedOrgan}
           cascadeLogs={simA.cascadeLogs}
           longTerm={simA.longTerm}

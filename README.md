@@ -7,6 +7,9 @@
 ### v3.0 다계통 생리 엔진 · 임상 생체 지표 · 동맥압/맥파 파형
 ![v3.0 Physiome Engine](screenshots/05-v3-physiome-engine.png)
 
+### v3.1 수면 구조(Hypnogram) · 야간 혈압 강하 · 산소 운반 · 염증 축
+![v3.1 Sleep architecture and inflammation](screenshots/06-sleep-inflammation.png)
+
 ### v2.0 스튜디오 콕핏 · 프레넬 X-Ray 피부 · 실시간 ECG/호흡/EGG 파형
 ![v2.0 Studio Cockpit](screenshots/04-v2-studio-cockpit.png)
 
@@ -29,8 +32,13 @@
   - **순환·호흡**: MAP = CO × SVR, 압수용체 반사 적분, Frank-Starling, 폐포 환기 방정식, 폐포 기체 방정식, Severinghaus SpO₂ 곡선, **저산소 환기 반응**, Henderson-Hasselbalch
   - **체온·신장**: 중심→피부 열전도, **의복/노출 피부 병렬 방열 경로**, 습도 제한 증발, 삼투 부하 기반 요량, ADH·알도스테론, 갈증
   - **신경·생체역학**: Borbély 2과정 모형, 경쟁적 아데노신 길항제로서의 카페인, 코르티솔 CAR, 멜라토닌 DLMO, Nachemson/Wilke 추간판압, Xia & Frey Law 3구획 운동단위 피로
+  - **수면 구조(AASM 단계)**: 약 90분 주기의 NREM-REM 순환을 N1/N2/N3/REM으로 분해하고(성인 표준 비율 6/56/18/20%), 서파수면은 전반부에 몰리고 REM은 새벽으로 갈수록 길어집니다. **Process S는 침대에 누운 시간이 아니라 서파활동(SWA)에 비례해 방전**되므로 조각난 밤은 같은 시간을 자도 덜 회복됩니다. 방광·통증·더위·알코올 반동에 의한 각성과 수면 효율, 단계별 자율신경 서명(N3 미주신경 우위 / REM 교감신경 활성)을 함께 계산합니다
+  - **야간 혈압 강하(dipping)**: 압수용체가 방어하는 설정점 자체가 수면 중 낮아져, 주간 MAP 88 → 깊은수면 71 → REM 86의 정상 dipper 프로파일이 나타납니다
+  - **산소 운반(Fick 원리)**: 헤마토크릿에서 유도한 헤모글로빈, 동맥·정맥 산소함량, 추출률을 계산하고 **VO₂ = CO × (CaO₂ − CvO₂) × 10 항등식이 매 스텝 성립**합니다. 1회 박출량은 실제 확장기 충만 시간으로 제한되며, 화학반사는 안정시 추출 범위를 넘어설 때만 열리는 예비 기전입니다(4000 m에서 산소함량 −21%를 심박출량 +15%로 받아 운반량 손실을 −10%로 억제)
+  - **염증 축(IL-6 / CRP)**: 내장지방·수면 부채·기계적 부하·근육 마이오카인·아세트알데하이드가 IL-6를 올리고 코르티솔이 억제하며, CRP는 반감기 19시간의 1차 소실 미분방정식으로 **IL-6를 수 시간 지연해 추종**합니다. IL-6와 코르티솔은 인슐린 감수성을 함께 낮춰, 4시간 수면 후 동일한 식사에 혈당 AUC +7%·인슐린 +6%의 보상성 과인슐린혈증이 나타납니다
+  - **성장호르몬·조직 회복**: GH는 서파수면에 동기화된 박동으로 분비되어(야간 최고 13 µg/L vs 주간 <1) 밤사이 근골격 회복 속도를 결정하고, 염증은 이를 늦춥니다
   - **적응형 적분기**: 변화가 빠른 구간은 1분, 정적인 구간은 5분 보폭으로 전진하며 폐루프(압수용체·체온)는 항상 세부 적분합니다. 고정 1분 해와 **모든 요약 지표에서 ~1% 이내** 일치하고, 24시간 1회 해는 워밍업 후 약 8 ms입니다.
-  - **임상 검증 스위트** (`src/engine/__tests__/physiology.test.ts`): OGTT 곡선, 위 배출 반감기, Widmark 혈중알코올, 일주기 위상, 고도별 SpO₂, 추간판압 사다리, 수분·전해질 균형 등 33개 케이스를 **임상 참고치 범위**에 대해 검증
+  - **임상 검증 스위트** (`src/engine/__tests__/physiology.test.ts`): OGTT 곡선, 위 배출 반감기, Widmark 혈중알코올, 일주기 위상, 고도별 SpO₂, 추간판압 사다리, 수분·전해질 균형, 수면 단계 비율, 야간 혈압 강하, Fick 항등식, 고도 적응, IL-6/CRP 동역학, 알코올의 수면 구조 재편 등 44개 케이스를 **임상 참고치 범위**에 대해 검증
 
 - **v2.0 스튜디오 콕핏 & 실시간 생체 파형 (`src/components/controls/LeftStudioPanel.tsx`, `src/components/inspector/OrganInspector.tsx`, `src/components/inspector/LiveWaveforms.tsx`)**
   - 데스크톱 **`100vh` 무스크롤 3컬럼 레이아웃**: 어떤 컨트롤을 조작해도 중앙 3D 인체가 항상 화면에 고정
@@ -66,7 +74,7 @@
 ```bash
 npm install
 npm run dev      # 개발 서버 실행
-npm test         # 임상 참고치 검증 33종 + 생리/자세 결합 12종 QA (Vitest, 총 45개)
+npm test         # 임상 참고치 검증 44종 + 생리/자세 결합 12종 QA (Vitest, 총 56개)
 npm run build    # TypeScript 검사 및 프로덕션 빌드
 ```
 
@@ -74,7 +82,7 @@ npm run build    # TypeScript 검사 및 프로덕션 빌드
 
 - **Frontend**: React 19, TypeScript, Vite, Vanilla CSS
 - **3D Engine**: Three.js, React Three Fiber (`@react-three/fiber`), `@react-three/drei`, Custom GLSL Shaders
-- **Testing**: Vitest (임상 검증 33종 + 생리·장기 운동·자세 결합 12종, 총 45개)
+- **Testing**: Vitest (임상 검증 44종 + 생리·장기 운동·자세 결합 12종, 총 56개)
 
 ## 고지 사항
 

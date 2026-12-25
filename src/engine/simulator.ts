@@ -74,6 +74,13 @@ import { sleepDipFor,
   type NeuroParams,
 } from './physiology/neuro';
 import {
+  createImmuneState,
+  insulinSensitivityFactor,
+  stepImmune,
+  tissueRepairFactor,
+  type ImmuneDrivers,
+} from './physiology/immune';
+import {
   computeSpineLoads,
   createBiomechState,
   createSpineLoads,
@@ -360,6 +367,7 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
     sleepNeedMin: 465,
   };
   const neuro = createNeuroState(sleepQuality, sleepHoursPrev);
+  const immune = createImmuneState(neuro.sleepDebtMin, body.visceralFatKg);
   const biomech = createBiomechState();
 
   // ---- Working variables ----
@@ -693,6 +701,9 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
         awakenings: neuro.awakenings,
         sleepEfficiencyPct: Math.round(neuro.sleepEfficiencyPct),
         growthHormoneUgL: r2(neuro.growthHormone),
+        il6PgMl: r2(immune.il6),
+        crpMgL: r2(immune.crp),
+        sicknessBehaviourPct: Math.round(immune.sicknessBehaviour),
       },
       msk: {
         cervicalMomentNm: r2(loads.cervicalMomentNm),
@@ -1020,6 +1031,7 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
     gastricFill01: 0,
     cck: 6,
     coreTempC: 36.8,
+    inflammation01: 1,
   };
   const neuroDrivers: NeuroDrivers = {
     timeMin: 0,
@@ -1040,6 +1052,16 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
     digestiveDemand01: 0,
     bladderUrge: 0,
     ambientTempC,
+  };
+  const immuneDrivers: ImmuneDrivers = {
+    timeMin: 0,
+    sleepDebtMin: 0,
+    visceralFatKg: body.visceralFatKg,
+    painLoad: 8,
+    exertion01: 0,
+    cortisol: 330,
+    acetaldehyde: 0,
+    coreTempC: 36.8,
   };
   const thermalDrivers: ThermalDrivers = {
     eeKcalMin: 1.2,
@@ -1235,6 +1257,21 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
     neuroDrivers.bladderUrge = clampNum((renal.bladderMl / body.bladderCapacityMl) * 115 - 12, 0, 100);
     neuroDrivers.ambientTempC = ambientTempC;
     stepNeuro(neuro, neuroParams, neuroDrivers, dt);
+
+    // ---------- 4b. Systemic inflammation ----------
+    immuneDrivers.timeMin = minute;
+    immuneDrivers.sleepDebtMin = neuro.sleepDebtMin;
+    immuneDrivers.painLoad = painLoad;
+    immuneDrivers.exertion01 = clamp01((mets - 1.6) / 7);
+    immuneDrivers.cortisol = neuro.cortisol;
+    immuneDrivers.acetaldehyde = metab.acetaldehyde;
+    immuneDrivers.coreTempC = thermal.coreTempC;
+    stepImmune(immune, immuneDrivers, dt);
+    // Repair is not a constant: growth hormone from slow-wave sleep speeds it, inflammation
+    // slows it, so a night without deep sleep leaves the muscle roughly where it started.
+    biomechDrivers.recoveryMult =
+      cal.recoveryMult * tissueRepairFactor(neuro.growthHormone, immune.il6);
+    metabDrivers.inflammation01 = insulinSensitivityFactor(immune.il6);
 
     // ---------- 5. Posture resolution & musculoskeletal loading ----------
     const inputNeck = isSleeping ? 4 : inp.neck[minute];

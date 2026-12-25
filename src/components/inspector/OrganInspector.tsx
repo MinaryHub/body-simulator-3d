@@ -16,9 +16,11 @@ import type {
   LongTermProjection,
 } from '../../types/simulator';
 import { LiveWaveforms } from './LiveWaveforms';
+import { Hypnogram } from './Hypnogram';
 
 interface OrganInspectorProps {
   step: BioStepState;
+  steps: BioStepState[];
   selectedOrgan: InspectableOrganId | null;
   cascadeLogs: CascadeLogItem[];
   longTerm: LongTermProjection;
@@ -234,6 +236,55 @@ interface VitalTile {
 
 const VITAL_TILES: VitalTile[] = [
   {
+    key: 'cao2',
+    label: '동맥 산소함량',
+    unit: ' mL/dL',
+    low: 17,
+    high: 21,
+    get: (s) => ({
+      value: s.vitals.cardio.arterialO2ContentMlDl,
+      text: s.vitals.cardio.arterialO2ContentMlDl.toFixed(1),
+    }),
+  },
+  {
+    key: 'o2ext',
+    label: '산소 추출률',
+    unit: ' %',
+    low: 20,
+    high: 45,
+    get: (s) => ({
+      value: s.vitals.cardio.o2ExtractionPct,
+      text: s.vitals.cardio.o2ExtractionPct.toFixed(0),
+    }),
+  },
+  {
+    key: 'il6',
+    label: 'IL-6',
+    unit: ' pg/mL',
+    low: 0.8,
+    high: 5,
+    get: (s) => ({ value: s.vitals.neuro.il6PgMl, text: s.vitals.neuro.il6PgMl.toFixed(2) }),
+  },
+  {
+    key: 'crp',
+    label: 'CRP',
+    unit: ' mg/L',
+    low: 0,
+    high: 3,
+    get: (s) => ({ value: s.vitals.neuro.crpMgL, text: s.vitals.neuro.crpMgL.toFixed(2) }),
+  },
+  {
+    key: 'gh',
+    label: '성장호르몬',
+    unit: ' µg/L',
+    low: 0,
+    high: 16,
+    get: (s) => ({
+      value: s.vitals.neuro.growthHormoneUgL,
+      text: s.vitals.neuro.growthHormoneUgL.toFixed(1),
+    }),
+  },
+  {
     key: 'bp',
     label: '혈압',
     unit: ' mmHg',
@@ -384,6 +435,7 @@ function rangeStatus(value: number, low: number, high: number): 'ok' | 'warn' | 
 
 export const OrganInspector: React.FC<OrganInspectorProps> = ({
   step,
+  steps,
   selectedOrgan,
   cascadeLogs,
   longTerm,
@@ -440,6 +492,8 @@ export const OrganInspector: React.FC<OrganInspectorProps> = ({
         spo2Pct={v.resp.spo2Pct}
         skinBloodFlowPct={v.thermal.skinBloodFlowPct}
       />
+
+      <Hypnogram steps={steps} activeMinute={step.timeMin} onSelectTime={onSelectTime} />
 
       {/* Clinical vital signs — reference-range coded */}
       <section className="ins-section">

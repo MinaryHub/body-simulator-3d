@@ -35,6 +35,7 @@ export interface NeuroStateInternal {
   slowWaveActivity: number;
   /** Sleep pressure at lights-out, which sets how much slow-wave rebound the night carries. */
   pressureAtOnset: number;
+  alcoholAtOnset: number;
   minutesInN3: number;
   minutesInRem: number;
   minutesAwakeInBed: number;
@@ -131,6 +132,7 @@ export function createNeuroState(sleepQualityPrev: number, sleepHoursPrev: numbe
     stage: 'wake',
     slowWaveActivity: 0,
     pressureAtOnset: residual,
+    alcoholAtOnset: 0,
     minutesInN3: 0,
     minutesInRem: 0,
     minutesAwakeInBed: 0,
@@ -252,7 +254,12 @@ export function stepNeuro(
 ): void {
   // ---------- 1. Sleep architecture ----------
   if (d.isSleeping) {
-    if (st.minutesAsleep === 0) st.pressureAtOnset = st.sleepPressure;
+    if (st.minutesAsleep === 0) {
+      st.pressureAtOnset = st.sleepPressure;
+      // Latched, because the night's architecture is set by what is on board when the
+      // sleeper goes under. The REM debt and the 03:00 rebound outlast the alcohol itself.
+      st.alcoholAtOnset = d.alcohol01;
+    }
     st.minutesAsleep += dtMin;
 
     // A night in sleep debt rebounds with deeper slow-wave sleep; a hot room, a late
@@ -262,11 +269,11 @@ export function stepNeuro(
       (0.72 + 0.72 * st.pressureAtOnset) *
         (1 - 0.3 * st.occupancy) *
         (1 - 0.3 * clamp01((d.ambientTempC - 24) / 10)) *
-        (1 + 0.2 * d.alcohol01),
+        (1 + 0.2 * st.alcoholAtOnset),
       0.3,
       1.7,
     );
-    const remGain = clampNum(1 - 0.55 * d.alcohol01 - 0.15 * st.occupancy, 0.3, 1.25);
+    const remGain = clampNum(1 - 0.55 * st.alcoholAtOnset - 0.15 * st.occupancy, 0.3, 1.25);
 
     const resolved = resolveStage(st.minutesAsleep, swsGain, remGain);
     st.slowWaveActivity = resolved.swa;
@@ -277,7 +284,9 @@ export function stepNeuro(
       clamp01((d.bladderUrge - 72) / 28) * 0.55 +
       clamp01((st.painPerception - 45) / 55) * 0.4 +
       clamp01((d.ambientTempC - 26) / 8) * 0.3 +
-      (st.minutesAsleep > 210 ? d.alcohol01 * 0.5 : 0) +
+      // The rebound half of a drinking night: once the alcohol clears, the suppressed REM
+      // comes back as fragmented, shallow sleep in the small hours.
+      (st.minutesAsleep > 210 ? st.alcoholAtOnset * 0.75 : 0) +
       clamp01(d.acetaldehyde / 40) * 0.35;
     // Deep sleep protects against arousal; REM and N1 are fragile.
     const arousalThreshold = resolved.stage === 'n3' ? 0.85 : resolved.stage === 'n2' ? 0.6 : 0.42;
@@ -294,13 +303,20 @@ export function stepNeuro(
     }
 
     // Process S is discharged by slow-wave activity, not by lying still: this is why the
-    // first two cycles do most of the restoration and a fragmented night does not.
-    const dischargeGain = 0.35 + 1.5 * st.slowWaveActivity;
-    st.sleepPressure = Math.max(
-      0.04,
-      st.sleepPressure - ((st.sleepPressure / TAU_FALL_MIN) * dischargeGain) * dtMin,
-    );
-    st.sleepDebtMin = Math.max(0, st.sleepDebtMin - dtMin * (0.35 + st.slowWaveActivity * 1.1));
+    // first two cycles do most of the restoration and a fragmented night does not. Time
+    // spent awake in bed restores nothing — the pressure goes on rising, which is the whole
+    // reason a broken night costs the next day.
+    if (st.stage === 'wake') {
+      st.sleepPressure = Math.min(1, st.sleepPressure + ((1 - st.sleepPressure) / TAU_RISE_MIN) * dtMin);
+      st.sleepDebtMin += dtMin * 0.5;
+    } else {
+      const dischargeGain = 0.35 + 1.5 * st.slowWaveActivity;
+      st.sleepPressure = Math.max(
+        0.04,
+        st.sleepPressure - ((st.sleepPressure / TAU_FALL_MIN) * dischargeGain) * dtMin,
+      );
+      st.sleepDebtMin = Math.max(0, st.sleepDebtMin - dtMin * (0.35 + st.slowWaveActivity * 1.1));
+    }
     st.sleepEfficiencyPct = clampNum(
       ((st.minutesAsleep - st.minutesAwakeInBed) / Math.max(1, st.minutesAsleep)) * 100,
       0,
@@ -347,7 +363,11 @@ export function stepNeuro(
       d.stressInput * 230 +
       st.caffeineAutonomicDrive * 150 * (d.glucose < 95 ? 1.3 : 0.8) +
       clamp01(d.painLoad / 100) * 70 +
-      clampNum((78 - d.glucose) * 6, 0, 150),
+      clampNum((78 - d.glucose) * 6, 0, 150) +
+      // Sleep restriction raises cortisol, and it does so in the evening, when the healthy
+      // curve should be at its lowest. That late elevation is a large part of why a short
+      // night shows up as a worse glucose curve the following day.
+      clamp01(st.sleepDebtMin / 240) * (clock >= 15 && clock < 23 ? 120 : 45),
     60,
     780,
   );

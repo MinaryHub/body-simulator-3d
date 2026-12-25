@@ -121,6 +121,12 @@ export function computeBodyComposition(profile: UserProfile): BodyComposition {
     55,
   );
   const fatMassKg = (bodyFatPct / 100) * weightKg;
+  // Visceral depot as a share of total fat: men store centrally, and the share climbs with
+  // age in both sexes. This is the metabolically active, cytokine-secreting compartment.
+  const visceralFatKg = round(
+    fatMassKg * clampNum((isMale ? 0.17 : 0.09) + 0.0022 * Math.max(0, age - 25), 0.06, 0.3),
+    2,
+  );
   const fatFreeMassKg = weightKg - fatMassKg;
   // Skeletal muscle ≈ 49-54% of fat-free mass in adults (Janssen 2000).
   const skeletalMuscleKg = fatFreeMassKg * (isMale ? 0.53 : 0.49);
@@ -200,6 +206,7 @@ export function computeBodyComposition(profile: UserProfile): BodyComposition {
   return {
     bmi: round(bmi, 1),
     bodyFatPct: round(bodyFatPct, 1),
+    visceralFatKg,
     fatMassKg: round(fatMassKg, 1),
     fatFreeMassKg: round(fatFreeMassKg, 1),
     skeletalMuscleKg: round(skeletalMuscleKg, 1),

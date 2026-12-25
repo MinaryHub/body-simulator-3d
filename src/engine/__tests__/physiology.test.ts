@@ -226,6 +226,89 @@ describe('Sleep architecture and the overnight cardiovascular profile', () => {
   });
 });
 
+describe('Systemic inflammation and the repair axis', () => {
+  const res = run('inflam');
+
+  it('keeps IL-6 and CRP in the healthy range with a rhythm that peaks before dawn', () => {
+    const il6 = res.steps.map((s) => s.vitals.neuro.il6PgMl);
+    const crp = res.steps.map((s) => s.vitals.neuro.crpMgL);
+
+    // Healthy adults run IL-6 at 1-5 pg/mL and CRP under 3 mg/L.
+    expectInRange('min IL-6', Math.min(...il6), 0.7, 3);
+    expectInRange('max IL-6', Math.max(...il6), 1, 6);
+    expectInRange('max CRP', Math.max(...crp), 0.1, 3);
+
+    // The cytokine rhythm peaks in the small hours and troughs in the afternoon, which is
+    // the opposite phase to cortisol and part of why it is restrained during the day.
+    const peak = res.steps[il6.indexOf(Math.max(...il6))];
+    const troughHour = Number(res.steps[il6.indexOf(Math.min(...il6))].clockLabel.slice(0, 2));
+    const peakHour = Number(peak.clockLabel.slice(0, 2));
+    expect(peakHour >= 2 && peakHour <= 7).toBe(true);
+    expect(troughHour >= 10 && troughHour <= 20).toBe(true);
+  });
+
+  it('lags CRP behind IL-6, as a liver protein with a 19 hour half-life must', () => {
+    // CRP cannot track IL-6 minute to minute: it is far smoother, which is exactly why it
+    // is the marker clinicians use for the week rather than the hour.
+    const swing = (f: (s: (typeof res.steps)[number]) => number) => {
+      const v = res.steps.map(f);
+      return (Math.max(...v) - Math.min(...v)) / (v.reduce((t, x) => t + x, 0) / v.length);
+    };
+    expect(swing((s) => s.vitals.neuro.crpMgL)).toBeLessThan(
+      swing((s) => s.vitals.neuro.il6PgMl) / 1.5,
+    );
+  });
+
+  it('carries a short night into the next day as a worse response to the same meal', () => {
+    // One identical evening meal; only the previous night differs. The healthy answer is
+    // compensatory hyperinsulinaemia: more insulin spent to contain a slightly worse
+    // excursion, which is how insulin resistance first shows up.
+    const meal = [createMealEventFromFood('korean_bibimbap', 780)];
+    const rested = run('rested', meal, { sleepQualityPrev: 0.9, sleepHoursPrev: 8 });
+    const tired = run('tired', meal, { sleepQualityPrev: 0.3, sleepHoursPrev: 4 });
+
+    const auc = (r: SimulationResult, f: (s: SimulationResult['steps'][number]) => number) =>
+      r.steps.slice(156, 192).reduce((t, s) => t + f(s) * STEP_MINUTES, 0);
+
+    const gRested = auc(rested, (s) => Math.max(0, s.vitals.metab.glucoseMgDl - 90));
+    const gTired = auc(tired, (s) => Math.max(0, s.vitals.metab.glucoseMgDl - 90));
+    const iRested = auc(rested, (s) => s.vitals.metab.insulinUUmL);
+    const iTired = auc(tired, (s) => s.vitals.metab.insulinUUmL);
+
+    expect(gTired).toBeGreaterThan(gRested);
+    expect(iTired).toBeGreaterThan(iRested);
+    // Real but not dramatic: one bad night, not a diagnosis.
+    expectInRange('glucose AUC penalty %', ((gTired - gRested) / gRested) * 100, 1, 25);
+
+    // The mechanism has to be visible too: a short night shows up as a raised evening
+    // cortisol, which is the documented signature of sleep restriction.
+    const evening = (r: SimulationResult) => atClock(r, 18).vitals.neuro.cortisolNmolL;
+    expect(evening(tired)).toBeGreaterThan(evening(rested) * 1.15);
+  });
+});
+
+describe('Alcohol rewrites the architecture of a night', () => {
+  it('buys slow-wave sleep early and pays for it with suppressed REM', () => {
+    const sober = run('sober');
+    const drunk = run('drunk', [840, 870, 900, 930].map((t) =>
+      createMealEventFromFood('samgyeopsal_soju', t)));
+
+    const nightOf = (r: SimulationResult) => r.steps[r.steps.length - 1].vitals.neuro;
+    const a = nightOf(sober);
+    const b = nightOf(drunk);
+
+    // The classic signature: more deep sleep in the first half, REM strongly suppressed,
+    // and a fragmented second half once the alcohol clears.
+    expect(b.minutesInDeepSleep).toBeGreaterThan(a.minutesInDeepSleep);
+    expect(b.minutesInRem).toBeLessThan(a.minutesInRem / 2);
+    expect(b.sleepEfficiencyPct).toBeLessThan(a.sleepEfficiencyPct - 20);
+
+    // And because time awake in bed restores nothing, the sleeper wakes less restored
+    // despite having spent the same hours there.
+    expect(b.sleepPressure).toBeGreaterThan(a.sleepPressure * 1.4);
+  });
+});
+
 describe('Oxygen transport obeys the Fick principle', () => {
   it('carries and extracts oxygen at physiological concentrations', () => {
     const res = run('o2');

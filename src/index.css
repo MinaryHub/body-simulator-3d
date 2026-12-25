@@ -1506,3 +1506,33 @@ select {
   line-height: 1.35;
   color: var(--text-dim);
 }
+
+/* ---- Hypnogram: the night's architecture as a sleep lab charts it ---- */
+.hypnogram {
+  width: 100%;
+  height: 78px;
+  display: block;
+  margin-top: 6px;
+  border-radius: var(--radius-sm);
+  background: #0e141d;
+  border: 1px solid #1f2a3b;
+}
+.hypno-legend {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+  font-size: 10px;
+  color: var(--text-dim, #94a3b8);
+}
+.hypno-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.hypno-legend i {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  display: inline-block;
+}

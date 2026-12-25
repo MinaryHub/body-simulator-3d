@@ -92,6 +92,8 @@ export interface MetabolismDrivers {
   gastricFill01: number;
   cck: number; // 0 ~ 100
   coreTempC: number;
+  /** Multiplier on insulin sensitivity from systemic inflammation; 1.0 = uninflamed. */
+  inflammation01: number;
 }
 
 // --- Reference physiology constants -------------------------------------------------
@@ -260,7 +262,16 @@ export function stepMetabolism(
   st.insulin = clampNum(st.insulin + dI * dtMin, 1.2, 320);
 
   // ---------- 7. Remote insulin action ----------
-  const si = SI_REF * p.insulinSensitivity * (1 - 0.18 * d.adrenaline01);
+  // Insulin sensitivity is not a constant of the subject. Cortisol is a direct insulin
+  // antagonist at the muscle and fat cell, and low-grade inflammation interferes with the
+  // same signalling pathway. Together they are the route by which a short night, whose
+  // mark is a raised evening cortisol, shows up as a worse glucose curve the next day.
+  // Graded across the diurnal range rather than switched on at a threshold, so the morning
+  // cortisol peak also reproduces the dawn phenomenon: insulin works least well at the hour
+  // the body is preparing to get up.
+  const cortisolResistance = 1 - 0.32 * clamp01((d.cortisolRelative - 0.2) / 0.55);
+  const si =
+    SI_REF * p.insulinSensitivity * (1 - 0.18 * d.adrenaline01) * d.inflammation01 * cortisolResistance;
   const xTarget = Math.max(0, xb + si * (st.insulin - INSULIN_BASE));
   st.insulinAction = st.insulinAction + P2 * (xTarget - st.insulinAction) * dtMin;
   if (st.insulinAction < 0) st.insulinAction = 0;
