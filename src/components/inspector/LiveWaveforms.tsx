@@ -6,6 +6,35 @@ interface LiveWaveformsProps {
   respiratoryRateBpm: number;
   stomachMotilityCpm: number;
   stomachFillPct: number;
+  systolicMmHg: number;
+  diastolicMmHg: number;
+  spo2Pct: number;
+  skinBloodFlowPct: number;
+}
+
+/**
+ * Arterial pressure for normalized beat phase u in [0, 1), returned as 0-1 between the
+ * diastolic and systolic pressures. The shape is the textbook one: a fast systolic upstroke,
+ * a decaying runoff, and the dicrotic notch where the aortic valve shuts.
+ */
+function sampleArterial(u: number): number {
+  if (u < 0.12) return Math.pow(u / 0.12, 0.62);
+  const t = (u - 0.12) / 0.88;
+  const runoff = Math.exp(-2.7 * t);
+  const notch = -0.16 * Math.exp(-Math.pow((u - 0.33) / 0.035, 2));
+  const rebound = 0.17 * Math.exp(-Math.pow((u - 0.4) / 0.07, 2));
+  return Math.max(0, runoff + notch + rebound);
+}
+
+/**
+ * Photoplethysmograph for normalized beat phase u in [0, 1). The optical trace lags the
+ * pressure wave by roughly a fifth of a cycle at the fingertip and is smoother for it.
+ */
+function samplePleth(u: number): number {
+  const shifted = (u + 0.8) % 1;
+  if (shifted < 0.18) return Math.pow(shifted / 0.18, 0.75);
+  const t = (shifted - 0.18) / 0.82;
+  return Math.max(0, Math.exp(-2.2 * t) + 0.13 * Math.exp(-Math.pow((shifted - 0.45) / 0.1, 2)));
 }
 
 /**
@@ -26,8 +55,13 @@ export const LiveWaveforms: React.FC<LiveWaveformsProps> = ({
   respiratoryRateBpm,
   stomachMotilityCpm,
   stomachFillPct,
+  systolicMmHg,
+  diastolicMmHg,
+  spo2Pct,
+  skinBloodFlowPct,
 }) => {
   const ecgCanvasRef = useRef<HTMLCanvasElement>(null);
+  const artCanvasRef = useRef<HTMLCanvasElement>(null);
   const respCanvasRef = useRef<HTMLCanvasElement>(null);
   const paramsRef = useRef({
     heartRateBpm,
@@ -35,6 +69,10 @@ export const LiveWaveforms: React.FC<LiveWaveformsProps> = ({
     respiratoryRateBpm,
     stomachMotilityCpm,
     stomachFillPct,
+    systolicMmHg,
+    diastolicMmHg,
+    spo2Pct,
+    skinBloodFlowPct,
   });
 
   useEffect(() => {
@@ -44,8 +82,22 @@ export const LiveWaveforms: React.FC<LiveWaveformsProps> = ({
       respiratoryRateBpm,
       stomachMotilityCpm,
       stomachFillPct,
+      systolicMmHg,
+      diastolicMmHg,
+      spo2Pct,
+      skinBloodFlowPct,
     };
-  }, [heartRateBpm, hrvMs, respiratoryRateBpm, stomachMotilityCpm, stomachFillPct]);
+  }, [
+    heartRateBpm,
+    hrvMs,
+    respiratoryRateBpm,
+    stomachMotilityCpm,
+    stomachFillPct,
+    systolicMmHg,
+    diastolicMmHg,
+    spo2Pct,
+    skinBloodFlowPct,
+  ]);
 
   useEffect(() => {
     let rafId = 0;
@@ -97,7 +149,64 @@ export const LiveWaveforms: React.FC<LiveWaveformsProps> = ({
         }
       }
 
-      // 2. Respiration (teal) + EGG Stomach Motility (amber)
+      // 2. Arterial pressure (violet) + fingertip plethysmograph (green)
+      const artCanvas = artCanvasRef.current;
+      if (artCanvas) {
+        const ctx = artCanvas.getContext('2d');
+        if (ctx) {
+          const w = artCanvas.width;
+          const h = artCanvas.height;
+          ctx.fillStyle = '#0e141d';
+          ctx.fillRect(0, 0, w, h);
+
+          const spanSec = 3.2;
+          const baseHz = Math.max(0.75, p.heartRateBpm / 60);
+          const jitterAmp = Math.min(0.12, p.hrvMs / 650);
+
+          // The pressure trace is drawn on a fixed 40-180 mmHg scale so the systolic peak and
+          // the diastolic trough move up and down the panel as the real pressures do.
+          const toY = (mmHg: number) => h - ((mmHg - 40) / 140) * h;
+          ctx.strokeStyle = 'rgba(148,163,184,0.14)';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(0, toY(p.diastolicMmHg));
+          ctx.lineTo(w, toY(p.diastolicMmHg));
+          ctx.stroke();
+
+          ctx.strokeStyle = '#a78bfa';
+          ctx.lineWidth = 1.7;
+          ctx.beginPath();
+          for (let x = 0; x < w; x++) {
+            const sampleT = timeSec - (1 - x / w) * spanSec;
+            const rsa = 1 + Math.sin(sampleT * (p.respiratoryRateBpm / 60) * Math.PI * 2) * jitterAmp;
+            const u = ((sampleT * baseHz * rsa) % 1 + 1) % 1;
+            const mmHg =
+              p.diastolicMmHg + sampleArterial(u) * Math.max(8, p.systolicMmHg - p.diastolicMmHg);
+            const y = toY(mmHg);
+            if (x === 0) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+          }
+          ctx.stroke();
+
+          // Pulse oximetry: amplitude is the perfusion index, so a vasoconstricted finger
+          // gives the flat, low-amplitude trace that makes a real SpO2 reading unreliable.
+          const perfusion = Math.max(0.12, Math.min(1, p.skinBloodFlowPct / 45));
+          ctx.strokeStyle = '#34d399';
+          ctx.lineWidth = 1.4;
+          ctx.beginPath();
+          for (let x = 0; x < w; x++) {
+            const sampleT = timeSec - (1 - x / w) * spanSec;
+            const rsa = 1 + Math.sin(sampleT * (p.respiratoryRateBpm / 60) * Math.PI * 2) * jitterAmp;
+            const u = ((sampleT * baseHz * rsa) % 1 + 1) % 1;
+            const y = h * 0.93 - samplePleth(u) * h * 0.3 * perfusion;
+            if (x === 0) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+          }
+          ctx.stroke();
+        }
+      }
+
+      // 3. Respiration (teal) + EGG Stomach Motility (amber)
       const respCanvas = respCanvasRef.current;
       if (respCanvas) {
         const ctx = respCanvas.getContext('2d');
@@ -161,6 +270,19 @@ export const LiveWaveforms: React.FC<LiveWaveformsProps> = ({
           </span>
         </div>
         <canvas ref={ecgCanvasRef} width={280} height={46} className="wave-canvas" />
+      </div>
+
+      <div className="wave-card">
+        <div className="wave-head">
+          <span>동맥압 · 맥파(SpO₂)</span>
+          <span className="tabular wave-meta">
+            <strong style={{ color: '#a78bfa' }}>
+              {Math.round(systolicMmHg)}/{Math.round(diastolicMmHg)}
+            </strong>{' '}
+            mmHg · <strong style={{ color: '#34d399' }}>{spo2Pct.toFixed(1)}%</strong>
+          </span>
+        </div>
+        <canvas ref={artCanvasRef} width={280} height={46} className="wave-canvas" />
       </div>
 
       <div className="wave-card">

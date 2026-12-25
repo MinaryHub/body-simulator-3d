@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { BioCharts } from './components/charts/BioCharts';
 import { LeftStudioPanel } from './components/controls/LeftStudioPanel';
+import type { EnvironmentSettings } from './components/controls/LeftStudioPanel';
 import { OrganInspector } from './components/inspector/OrganInspector';
 import { TimelineEditor } from './components/timeline/TimelineEditor';
 import { HumanBody3D } from './components/viewport/HumanBody3D';
@@ -54,6 +55,18 @@ export function App() {
     const targetId = activePresetId === 'optimal_routine' ? 'office_standard' : 'optimal_routine';
     return SCENARIO_PRESETS.find((p) => p.id === targetId) ?? SCENARIO_PRESETS[2];
   }, [activePresetId]);
+
+  // Scenario presets may leave the ambient fields unset; the engine's own defaults are
+  // mirrored here so the sliders always have a concrete value to show.
+  const environment = useMemo<EnvironmentSettings>(
+    () => ({
+      ambientTempC: scenario.ambientTempC ?? 23,
+      relativeHumidityPct: scenario.relativeHumidityPct ?? 50,
+      altitudeM: scenario.altitudeM ?? 40,
+      clothingClo: scenario.clothingClo ?? 0.8,
+    }),
+    [scenario.ambientTempC, scenario.relativeHumidityPct, scenario.altitudeM, scenario.clothingClo],
+  );
 
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>('organsFront');
   const [layerMode, setLayerMode] = useState<BodyLayerMode>('organs');
@@ -204,7 +217,7 @@ export function App() {
           <div className="brand-mark" aria-hidden="true" />
           <div>
             <h1>3D 인체 생체 상태 디지털 트윈</h1>
-            <span className="brand-sub">v2.0 · 스튜디오 콕핏 · 실시간 장기·혈류·자세 시뮬레이터</span>
+            <span className="brand-sub">v3.0 · 다계통 생리 엔진 · 실시간 임상 생체 지표 디지털 트윈</span>
           </div>
         </div>
 
@@ -275,6 +288,8 @@ export function App() {
           onSleepQualityChange={(v) =>
             setScenario((prev) => ({ ...prev, sleepQualityPrev: v }))
           }
+          environment={environment}
+          onEnvironmentChange={(patch) => setScenario((prev) => ({ ...prev, ...patch }))}
         />
 
         <div className="studio-center">

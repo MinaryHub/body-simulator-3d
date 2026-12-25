@@ -118,6 +118,11 @@ export function createFresnelSkinMaterial(options?: {
       uFlushAmount: { value: 0.0 },
       uCenterOpacity: { value: options?.centerOpacity ?? 0.045 },
       uRimStrength: { value: options?.rimStrength ?? 0.82 },
+      // Physiological skin channels, all 0 at rest in a warm, well-oxygenated subject.
+      uCyanosis: { value: 0.0 },
+      uPerfusion: { value: 0.0 },
+      uSheen: { value: 0.0 },
+      uPulse: { value: 0.0 },
     },
     vertexShader: /* glsl */ `
       varying vec3 vNormalWorld;
@@ -137,9 +142,16 @@ export function createFresnelSkinMaterial(options?: {
       uniform float uFlushAmount;
       uniform float uCenterOpacity;
       uniform float uRimStrength;
+      uniform float uCyanosis;
+      uniform float uPerfusion;
+      uniform float uSheen;
+      uniform float uPulse;
 
       varying vec3 vNormalWorld;
       varying vec3 vViewDirWorld;
+
+      const vec3 CYANOTIC = vec3(0.30, 0.38, 0.78);
+      const vec3 PALLOR = vec3(0.62, 0.66, 0.72);
 
       void main() {
         float ndv = abs(dot(normalize(vNormalWorld), normalize(vViewDirWorld)));
@@ -147,9 +159,29 @@ export function createFresnelSkinMaterial(options?: {
 
         vec3 baseCol = mix(uBaseColor, uFlushColor, uFlushAmount * 0.45);
         vec3 rimCol = mix(uRimColor, uFlushColor, uFlushAmount * 0.72);
-        vec3 finalColor = mix(baseCol, rimCol, fresnel);
 
-        float alpha = clamp(uCenterOpacity + fresnel * uRimStrength + uFlushAmount * 0.14 * fresnel, 0.0, 0.92);
+        // Cutaneous perfusion: warm and red when the skin vessels are open, drained towards
+        // a cool grey when they shut down. Desaturated haemoglobin tints the whole surface.
+        vec3 warm = mix(rimCol, uFlushColor, 0.35);
+        rimCol = mix(mix(rimCol, PALLOR, max(0.0, -uPerfusion)), warm, max(0.0, uPerfusion));
+        baseCol = mix(baseCol, CYANOTIC, uCyanosis * 0.55);
+        rimCol = mix(rimCol, CYANOTIC, uCyanosis * 0.75);
+
+        vec3 finalColor = mix(baseCol, rimCol, fresnel);
+        // A film of sweat reads as a sharper, brighter rim highlight.
+        finalColor += vec3(uSheen * pow(fresnel, 3.0) * 0.55);
+        // Each systole brings a brief flush of volume to the surface.
+        finalColor *= 1.0 + uPulse * fresnel * 0.16;
+
+        float alpha = clamp(
+          uCenterOpacity
+            + fresnel * uRimStrength
+            + uFlushAmount * 0.14 * fresnel
+            + uSheen * 0.08 * fresnel
+            + uPulse * 0.05 * fresnel,
+          0.0,
+          0.94
+        );
         gl_FragColor = vec4(finalColor, alpha);
       }
     `,

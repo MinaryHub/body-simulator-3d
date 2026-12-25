@@ -9,13 +9,16 @@ import {
   Utensils,
 } from 'lucide-react';
 import { CAFFEINE_META, ETHNICITY_META } from '../../engine/calibrator';
+import { ALDH2_LABELS, FITNESS_LABELS, defaultAldh2 } from '../../engine/physiology/body';
 import { FOOD_PRESETS, getFoodPreset } from '../../engine/foodCatalog';
 import { getBioThermalHex } from '../../lib/anatomyGeometry';
 import type {
   CalibrationResult,
+  Aldh2Activity,
   CaffeineMetabolism,
   EatingSpeed,
   EthnicityGroup,
+  FitnessLevel,
   FoodOrder,
   FoodPresetId,
   LeftPanelTab,
@@ -41,11 +44,68 @@ interface LeftStudioPanelProps {
   onLivePoseChange: (next: LivePoseOverride) => void;
   // Profile tab
   profile: UserProfile;
+  environment: EnvironmentSettings;
   calibration: CalibrationResult;
   sleepQualityPrev: number;
   onProfileChange: (next: UserProfile) => void;
   onSleepQualityChange: (v: number) => void;
+  onEnvironmentChange: (patch: Partial<EnvironmentSettings>) => void;
 }
+
+/** The ambient conditions the body is being simulated in. */
+export interface EnvironmentSettings {
+  ambientTempC: number;
+  relativeHumidityPct: number;
+  altitudeM: number;
+  clothingClo: number;
+}
+
+const ENVIRONMENT_SLIDERS: Array<{
+  key: keyof EnvironmentSettings;
+  label: string;
+  min: number;
+  max: number;
+  step: number;
+  format: (v: number) => string;
+  hint: string;
+}> = [
+  {
+    key: 'ambientTempC',
+    label: '기온',
+    min: 0,
+    max: 40,
+    step: 0.5,
+    format: (v) => `${v.toFixed(1)} °C`,
+    hint: '피부 온도와 발한·떨림 임계값을 결정합니다',
+  },
+  {
+    key: 'relativeHumidityPct',
+    label: '상대 습도',
+    min: 10,
+    max: 100,
+    step: 1,
+    format: (v) => `${Math.round(v)} %`,
+    hint: '습할수록 증발 냉각 한계가 낮아져 심부 체온이 오릅니다',
+  },
+  {
+    key: 'altitudeM',
+    label: '고도',
+    min: 0,
+    max: 4500,
+    step: 50,
+    format: (v) => `${Math.round(v).toLocaleString('ko-KR')} m`,
+    hint: '기압이 내려가면 폐포 산소 분압과 SpO₂가 떨어집니다',
+  },
+  {
+    key: 'clothingClo',
+    label: '의복 단열',
+    min: 0.1,
+    max: 2.5,
+    step: 0.05,
+    format: (v) => `${v.toFixed(2)} clo`,
+    hint: '0.5 = 반팔, 1.0 = 긴팔+자켓, 2.0 = 두꺼운 외투',
+  },
+];
 
 export const LeftStudioPanel: React.FC<LeftStudioPanelProps> = ({
   activeTab,
@@ -63,8 +123,10 @@ export const LeftStudioPanel: React.FC<LeftStudioPanelProps> = ({
   profile,
   calibration,
   sleepQualityPrev,
+  environment,
   onProfileChange,
   onSleepQualityChange,
+  onEnvironmentChange,
 }) => {
   const [showOverrides, setShowOverrides] = useState(false);
   const selectedPreset = getFoodPreset(activeFoodId);
@@ -516,6 +578,50 @@ export const LeftStudioPanel: React.FC<LeftStudioPanelProps> = ({
                 </select>
               </div>
 
+              <div className="field-stack">
+                <label htmlFor="profile-fitness" className="field-label">
+                  체력 수준 (VO₂max · 1회 박출량 · 회복력)
+                </label>
+                <select
+                  id="profile-fitness"
+                  value={profile.fitnessLevel ?? 'average'}
+                  onChange={(e) =>
+                    onProfileChange({
+                      ...profile,
+                      fitnessLevel: e.target.value as FitnessLevel,
+                    })
+                  }
+                >
+                  {(Object.keys(FITNESS_LABELS) as FitnessLevel[]).map((key) => (
+                    <option key={key} value={key}>
+                      {FITNESS_LABELS[key]}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="field-stack">
+                <label htmlFor="profile-aldh2" className="field-label">
+                  ALDH2 아세트알데하이드 분해 효소
+                </label>
+                <select
+                  id="profile-aldh2"
+                  value={profile.aldh2 ?? defaultAldh2(profile.ethnicityGroup)}
+                  onChange={(e) =>
+                    onProfileChange({
+                      ...profile,
+                      aldh2: e.target.value as Aldh2Activity,
+                    })
+                  }
+                >
+                  {(Object.keys(ALDH2_LABELS) as Aldh2Activity[]).map((key) => (
+                    <option key={key} value={key}>
+                      {ALDH2_LABELS[key]}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
               <div className="slider-row">
                 <div className="slider-label">
                   <label htmlFor="scenario-sleep">전일 수면 질</label>
@@ -531,6 +637,37 @@ export const LeftStudioPanel: React.FC<LeftStudioPanelProps> = ({
                   onChange={(e) => onSleepQualityChange(Number(e.target.value))}
                 />
               </div>
+            </div>
+
+            <div className="panel-divider" />
+
+            <div className="section-head">
+              <h2>환경 조건</h2>
+            </div>
+            <p className="section-sub">
+              체온 조절·발한·폐포 기체 교환 방정식에 직접 들어갑니다
+            </p>
+            <div className="control-list">
+              {ENVIRONMENT_SLIDERS.map((row) => (
+                <div className="slider-row" key={row.key}>
+                  <div className="slider-label">
+                    <label htmlFor={`env-${row.key}`}>{row.label}</label>
+                    <span className="tabular value-tag">{row.format(environment[row.key])}</span>
+                  </div>
+                  <input
+                    id={`env-${row.key}`}
+                    type="range"
+                    min={row.min}
+                    max={row.max}
+                    step={row.step}
+                    value={environment[row.key]}
+                    onChange={(e) =>
+                      onEnvironmentChange({ [row.key]: Number(e.target.value) })
+                    }
+                  />
+                  <p className="field-hint">{row.hint}</p>
+                </div>
+              ))}
             </div>
 
             <div className="panel-divider" />

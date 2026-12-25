@@ -73,6 +73,8 @@ export interface BodyComposition {
   hrIntrinsicBpm: number; // Jose
   hrMaxBpm: number; // Tanaka
   strokeVolumeRestMl: number;
+  /** Trained-heart multiplier on resting stroke volume (1.0 = untrained reference). */
+  strokeVolumeBoost: number;
   arterialComplianceMlPerMmHg: number;
   mapSetpointMmHg: number;
   vo2MaxMlKgMin: number;

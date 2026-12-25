@@ -4,6 +4,9 @@
 
 ## 스크린샷 (Screenshots)
 
+### v3.0 다계통 생리 엔진 · 임상 생체 지표 · 동맥압/맥파 파형
+![v3.0 Physiome Engine](screenshots/05-v3-physiome-engine.png)
+
 ### v2.0 스튜디오 콕핏 · 프레넬 X-Ray 피부 · 실시간 ECG/호흡/EGG 파형
 ![v2.0 Studio Cockpit](screenshots/04-v2-studio-cockpit.png)
 
@@ -18,10 +21,22 @@
 
 ## 주요 기능
 
+- **v3.0 다계통 생리 엔진 (`src/engine/physiology/`)**
+  - 경험적 곡선을 걷어내고 **출판된 생리학 방정식**으로 다시 세운 8개 연성(coupled) 계통을 1분 격자에서 적분합니다.
+  - **체성분·순환 기준값**: Deurenberg 체지방, Watson 총체수분, Nadler 혈액량, Du Bois 체표면적, Devine 표준체중, Mifflin-St Jeor 기초대사량, Tanaka 최대심박, Jose 고유심박
+  - **소화관**: 십이지장 칼로리 브레이크, 칼로리 보존형 위 체질(sieving), Michaelis-Menten SGLT1 포도당 흡수, 담낭 수축을 부르는 CCK 용량-반응, 결장 식이섬유 발효, MMC 3상
+  - **대사**: 명시적 플럭스 Bergman 최소모형, 간 초회통과 추출, **2상 인슐린 분비**(1상 dG/dt 버스트 + 2상 τ 11분), 글루카곤 역조절, Widmark + Michaelis-Menten 에탄올과 **ALDH2 유전형별 아세트알데하이드**
+  - **순환·호흡**: MAP = CO × SVR, 압수용체 반사 적분, Frank-Starling, 폐포 환기 방정식, 폐포 기체 방정식, Severinghaus SpO₂ 곡선, **저산소 환기 반응**, Henderson-Hasselbalch
+  - **체온·신장**: 중심→피부 열전도, **의복/노출 피부 병렬 방열 경로**, 습도 제한 증발, 삼투 부하 기반 요량, ADH·알도스테론, 갈증
+  - **신경·생체역학**: Borbély 2과정 모형, 경쟁적 아데노신 길항제로서의 카페인, 코르티솔 CAR, 멜라토닌 DLMO, Nachemson/Wilke 추간판압, Xia & Frey Law 3구획 운동단위 피로
+  - **적응형 적분기**: 변화가 빠른 구간은 1분, 정적인 구간은 5분 보폭으로 전진하며 폐루프(압수용체·체온)는 항상 세부 적분합니다. 고정 1분 해와 **모든 요약 지표에서 ~1% 이내** 일치하고, 24시간 1회 해는 워밍업 후 약 8 ms입니다.
+  - **임상 검증 스위트** (`src/engine/__tests__/physiology.test.ts`): OGTT 곡선, 위 배출 반감기, Widmark 혈중알코올, 일주기 위상, 고도별 SpO₂, 추간판압 사다리, 수분·전해질 균형 등 33개 케이스를 **임상 참고치 범위**에 대해 검증
+
 - **v2.0 스튜디오 콕핏 & 실시간 생체 파형 (`src/components/controls/LeftStudioPanel.tsx`, `src/components/inspector/OrganInspector.tsx`, `src/components/inspector/LiveWaveforms.tsx`)**
   - 데스크톱 **`100vh` 무스크롤 3컬럼 레이아웃**: 어떤 컨트롤을 조작해도 중앙 3D 인체가 항상 화면에 고정
   - **좌측 3탭**: `음식·장기`(식사 순서·속도 + 음식 7종 + 식후 6시간 자동 재생) | `자세·척추`(복압·역류·횡격막 영향 카드) | `프로필`(보정 계수·오버라이드)
-  - **우측 장기 인스펙터**: 3D 장기/척추 클릭 시 카메라 자동 줌인 & 해설, **60fps 캔버스 심전도(ECG · HRV)** 및 **호흡·위전도(EGG)** 이중 파형 오실로스코프
+  - **우측 장기 인스펙터**: 3D 장기/척추 클릭 시 카메라 자동 줌인 & 해설, **60fps 캔버스 심전도(ECG · HRV)**, **동맥압(중복맥 패임 포함)·맥파(SpO₂)**, **호흡·위전도(EGG)** 3중 파형 오실로스코프와 **참고치 색상 코딩 임상 생체 지표 패널**
+  - **프로필 탭 환경 조건**: 기온·상대습도·고도·의복 단열(clo)이 체온 조절과 폐포 기체 교환 방정식에 직접 들어가고, 체력 수준(VO₂max·1회 박출량)과 ALDH2 유전형을 선택할 수 있습니다
   - **하단 고정 타임라인 독 & 슬라이드업 차트 드로어**
 
 - **3D 사실성 업그레이드 & 장기 운동 시각화 (`src/lib/organShaders.ts`, `src/components/viewport/VisceralOrgans3D.tsx`, `src/components/viewport/HumanBody3D.tsx`)**
@@ -30,6 +45,8 @@
   - **습윤 PBR 장기(`serosaBumpMap` · `muscleFiberMap`)** 및 로컬 `<Environment>` `<Lightformer>` 반사
   - **실제 버텍스 벽면 연동 수축**: 위(비대칭 J자 반경)·소장·팽기(Haustra) 주름 대장 실시간 수축/이완 + LES 위식도 역류(GERD) 발광 경고
   - **안와·콧대·광대·귀·앞목 흉쇄유돌근(SCM)** 디테일 강화 및 식곤증 미세 고개 떨굼
+  - **생리 지표 연동 피부**: 피부 혈류에 따른 홍조/창백, SpO₂ 저하 시 청색증, 발한 시 광택, 실제 심박에 맞춘 수축기 맥동
+  - **1회 호흡량 연동 흉곽 확장**과 **추간판 크리프에 따른 일중 신장 감소**: 신장계 헤드보드가 매 프레임 두정부를 측정해 하루 동안 내려옵니다
 
 - **음식물 기반 다중 구획 소화 & 자세×소화 양방향 모델 (`src/engine/simulator.ts`, `src/engine/foodCatalog.ts`)**
   - **원클릭 음식 프리셋 7종**: `매운 라면 + 밥`, `삼겹살 + 소주 3잔`, `닭가슴살 현미 샐러드`, `달콤한 디저트 · 버블티`, `균형 한식 비빔밥`, `매운 떡볶이 · 튀김`, `미온수 + 요거트·과일`
@@ -49,7 +66,7 @@
 ```bash
 npm install
 npm run dev      # 개발 서버 실행
-npm test         # 생리학·장기 운동·GERD·HRV 타당성 및 16ms 성능 테스트 (Vitest)
+npm test         # 임상 참고치 검증 33종 + 생리/자세 결합 12종 QA (Vitest, 총 45개)
 npm run build    # TypeScript 검사 및 프로덕션 빌드
 ```
 
@@ -57,7 +74,7 @@ npm run build    # TypeScript 검사 및 프로덕션 빌드
 
 - **Frontend**: React 19, TypeScript, Vite, Vanilla CSS
 - **3D Engine**: Three.js, React Three Fiber (`@react-three/fiber`), `@react-three/drei`, Custom GLSL Shaders
-- **Testing**: Vitest (생리학·장기 운동·자세 결합 12종 QA 스위트)
+- **Testing**: Vitest (임상 검증 33종 + 생리·장기 운동·자세 결합 12종, 총 45개)
 
 ## 고지 사항
 

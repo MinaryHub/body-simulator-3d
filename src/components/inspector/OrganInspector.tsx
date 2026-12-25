@@ -392,6 +392,7 @@ export const OrganInspector: React.FC<OrganInspectorProps> = ({
 }) => {
   const [showLogs, setShowLogs] = useState(true);
   const o = step.organs;
+  const v = step.vitals;
   const focusedMeta = selectedOrgan ? ORGAN_META[selectedOrgan] : null;
   const focusedStat = focusedMeta ? focusedMeta.getStat(step) : null;
 
@@ -434,6 +435,10 @@ export const OrganInspector: React.FC<OrganInspectorProps> = ({
         respiratoryRateBpm={o.respiratoryRateBpm}
         stomachMotilityCpm={o.stomachMotilityCpm}
         stomachFillPct={o.stomachFillPct}
+        systolicMmHg={v.cardio.systolicBpMmHg}
+        diastolicMmHg={v.cardio.diastolicBpMmHg}
+        spo2Pct={v.resp.spo2Pct}
+        skinBloodFlowPct={v.thermal.skinBloodFlowPct}
       />
 
       {/* Clinical vital signs — reference-range coded */}

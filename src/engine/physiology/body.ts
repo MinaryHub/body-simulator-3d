@@ -59,12 +59,12 @@ export function approach(current: number, target: number, tauMin: number, dtMin:
 
 const FITNESS_META: Record<
   FitnessLevel,
-  { vo2Base: number; svBoost: number; hrRestDelta: number; recovery: number; label: string }
+  { vo2Base: number; svBoost: number; recovery: number; label: string }
 > = {
-  sedentary: { vo2Base: 30, svBoost: 0.9, hrRestDelta: 6, recovery: 0.88, label: '비활동적' },
-  average: { vo2Base: 38, svBoost: 1.0, hrRestDelta: 0, recovery: 1.0, label: '보통' },
-  active: { vo2Base: 46, svBoost: 1.12, hrRestDelta: -6, recovery: 1.12, label: '활동적' },
-  athlete: { vo2Base: 58, svBoost: 1.3, hrRestDelta: -14, recovery: 1.26, label: '운동선수' },
+  sedentary: { vo2Base: 30, svBoost: 0.9, recovery: 0.88, label: '비활동적' },
+  average: { vo2Base: 38, svBoost: 1.0, recovery: 1.0, label: '보통' },
+  active: { vo2Base: 46, svBoost: 1.12, recovery: 1.12, label: '활동적' },
+  athlete: { vo2Base: 58, svBoost: 1.3, recovery: 1.26, label: '운동선수' },
 };
 
 export function getFitnessMeta(level: FitnessLevel | undefined) {
@@ -87,6 +87,12 @@ export function defaultAldh2(ethnicity: EthnicityGroup): Aldh2Activity {
   if (ethnicity === 'south_asian') return 'normal';
   return 'normal';
 }
+
+export const ALDH2_LABELS: Record<Aldh2Activity, string> = {
+  normal: '정상 (ALDH2*1/*1)',
+  intermediate: '중간 — 홍조 반응 (ALDH2*1/*2)',
+  deficient: '결핍 — 강한 홍조 (ALDH2*2/*2)',
+};
 
 export function aldh2ClearanceFactor(activity: Aldh2Activity): number {
   // Relative acetaldehyde clearance capacity (1.0 = fully active enzyme). ALDH2*2 is
@@ -209,6 +215,7 @@ export function computeBodyComposition(profile: UserProfile): BodyComposition {
     hrIntrinsicBpm: round(hrIntrinsicBpm, 1),
     hrMaxBpm: round(hrMaxBpm, 0),
     strokeVolumeRestMl: round(strokeVolumeRestMl, 1),
+    strokeVolumeBoost: fit.svBoost,
     arterialComplianceMlPerMmHg: round(arterialComplianceMlPerMmHg, 3),
     mapSetpointMmHg: round(mapSetpointMmHg, 1),
     vo2MaxMlKgMin: round(vo2MaxMlKgMin, 1),

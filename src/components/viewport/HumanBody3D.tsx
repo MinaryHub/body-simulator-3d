@@ -142,6 +142,9 @@ function getOrganFocusPose(
 
 const DEG = Math.PI / 180;
 
+const clamp = (v: number, lo: number, hi: number): number =>
+  v < lo ? lo : v > hi ? hi : v;
+
 function VertebraCluster({
   count,
   stepY,
@@ -366,6 +369,12 @@ function AnatomicalRig({
     flush: step.organs.facialFlushPct,
     breathPhase: 0,
     nodPhase: 0,
+    cardiacPhase: 0,
+    tidal: step.vitals.resp.tidalVolumeMl,
+    perfusion: step.vitals.thermal.skinBloodFlowPct,
+    sweat: step.vitals.thermal.sweatRateGMin,
+    spo2: step.vitals.resp.spo2Pct,
+    stature: step.vitals.msk.staturalLossMm,
   });
 
   useFrame((_, delta) => {
@@ -384,6 +393,40 @@ function AnatomicalRig({
     sm.move += (step.movementPulse - sm.move) * lerpRate;
     sm.bloat += (step.organs.abdominalBloatingPct - sm.bloat) * lerpRate;
     sm.flush += (step.organs.facialFlushPct - sm.flush) * lerpRate;
+    sm.tidal += (step.vitals.resp.tidalVolumeMl - sm.tidal) * lerpRate;
+    sm.perfusion += (step.vitals.thermal.skinBloodFlowPct - sm.perfusion) * lerpRate;
+    sm.sweat += (step.vitals.thermal.sweatRateGMin - sm.sweat) * lerpRate;
+    sm.spo2 += (step.vitals.resp.spo2Pct - sm.spo2) * lerpRate;
+    sm.stature += (step.vitals.msk.staturalLossMm - sm.stature) * lerpRate;
+
+    // ---- Cardiac cycle at the simulated heart rate ----
+    // Systole is a short fraction of the cycle, so the pulse is a sharp spike rather than a
+    // sine: raising a half-wave to a high power gives the shape of a real peripheral trace.
+    sm.cardiacPhase += dt * (step.organs.heartRateBpm / 60) * Math.PI * 2;
+    if (sm.cardiacPhase > Math.PI * 2) sm.cardiacPhase -= Math.PI * 2;
+    const systole = Math.pow(Math.max(0, Math.sin(sm.cardiacPhase)), 7);
+
+    // ---- Skin: perfusion, oxygenation and sweat ----
+    // Resting cutaneous flow is around 20% of maximum, so that is the neutral point: above
+    // it the skin warms and reddens, below it drains towards the grey of vasoconstriction.
+    const perfusion = clamp((sm.perfusion - 20) / 55, -1, 1);
+    const cyanosis = clamp((93 - sm.spo2) / 8, 0, 1);
+    const sheen = clamp(sm.sweat / 6, 0, 1);
+    for (const mat of [fresnelHeadMat, fresnelBodyMat]) {
+      mat.uniforms.uPerfusion.value = perfusion;
+      mat.uniforms.uCyanosis.value = cyanosis;
+      mat.uniforms.uSheen.value = sheen;
+      mat.uniforms.uPulse.value = systole;
+    }
+
+    // ---- Diurnal stature loss ----
+    // The intervertebral discs lose water under axial load through the day and reabsorb it
+    // overnight. It is only a centimetre or two out of 1.7 m, so it is applied as a vertical
+    // scale on the whole figure rather than modelled disc by disc.
+    if (rootRef.current) {
+      const creep = 1 - sm.stature / (profile.heightCm * 10);
+      rootRef.current.scale.set(heightScale, heightScale * creep, heightScale);
+    }
 
     // Update Fresnel facial flush uniform (alcohol/spicy/heat)
     fresnelHeadMat.uniforms.uFlushAmount.value = Math.min(1, sm.flush / 100);
@@ -441,8 +484,12 @@ function AnatomicalRig({
 
     if (ribCageRef.current) {
       const exc = step.organs.diaphragmExcursionPct / 100;
-      const expand = 1 + breath * 0.022 * exc;
-      ribCageRef.current.scale.set(expand, 1 + breath * 0.008 * exc, expand);
+      // Amplitude follows the actual tidal volume against a 500 mL resting breath, so a
+      // panting 900 mL breath visibly moves more chest than a shallow splinted one, and a
+      // splinted diaphragm shifts the movement upward into the rib cage.
+      const depth = clamp(sm.tidal / 500, 0.55, 2.1);
+      const expand = 1 + breath * 0.022 * exc * depth;
+      ribCageRef.current.scale.set(expand, 1 + breath * 0.008 * exc * depth, expand);
     }
 
     if (cervicalLowRef.current) {
@@ -575,7 +622,7 @@ function AnatomicalRig({
   const headVectorHex = getBioThermalHex(step.cervicalLoad);
 
   return (
-    <group ref={rootRef} scale={[heightScale, heightScale, heightScale]}>
+    <group name="body-rig" ref={rootRef} scale={[heightScale, heightScale, heightScale]}>
       {/* === 1. Pelvis Root === */}
       <group ref={pelvisRef} position={[0, 0.91, 0]}>
         <mesh geometry={bank.pelvis.geometry} scale={[girthScale, 1, girthScale]}>
@@ -872,7 +919,9 @@ function AnatomicalRig({
 
                       {/* === 9. Sculpted Head (no robotic visor bar!) === */}
                       <group ref={headRef} position={[0, 0.056, 0.008]}>
-                        <mesh geometry={bank.head.geometry}>{renderShellMat(true)}</mesh>
+                        <mesh name="head-shell" geometry={bank.head.geometry}>
+                          {renderShellMat(true)}
+                        </mesh>
                         {/* Sculpted Ears */}
                         <mesh position={[0.078, 0.095, 0.002]} scale={[0.45, 1.0, 0.68]}>
                           <sphereGeometry args={[0.019, 10, 10]} />
@@ -919,6 +968,43 @@ function AnatomicalRig({
   );
 }
 
+/**
+ * Headboard of the stadiometer. Rather than trusting the rig to be exactly as tall as the
+ * profile says, it measures the figure and rests on the actual crown — so it descends
+ * visibly through the day as the intervertebral discs lose height under load.
+ */
+function StadiometerHeadboard({ heightM }: { heightM: number }) {
+  const barRef = useRef<THREE.Mesh>(null);
+  const scene = useThree((s) => s.scene);
+  const box = useMemo(() => new THREE.Box3(), []);
+  const tick = useRef(0);
+  const crown = useRef(heightM);
+
+  useFrame(() => {
+    const bar = barRef.current;
+    if (!bar) return;
+    // Walking the whole rig is not free, and stature changes over hours, so it is remeasured
+    // a few times a second and the bar eased towards the result in between.
+    if (tick.current++ % 12 === 0) {
+      // Only the head shell: the rig also carries hidden force-vector helpers that would
+      // otherwise pull the bounding box metres above the scalp.
+      const head = scene.getObjectByName('head-shell');
+      if (head) {
+        box.setFromObject(head);
+        if (Number.isFinite(box.max.y)) crown.current = box.max.y;
+      }
+    }
+    bar.position.y += (crown.current - bar.position.y) * 0.08;
+  });
+
+  return (
+    <mesh ref={barRef} position={[0.29, heightM, 0]}>
+      <boxGeometry args={[0.58, 0.005, 0.012]} />
+      <meshStandardMaterial color="#3ca48f" emissive="#2b8396" emissiveIntensity={0.48} />
+    </mesh>
+  );
+}
+
 function WorkstationProps({
   postureMode,
   heightCm,
@@ -942,10 +1028,7 @@ function WorkstationProps({
             <meshStandardMaterial color="#4b5a70" />
           </mesh>
         ))}
-        <mesh position={[0.29, heightM, 0]}>
-          <boxGeometry args={[0.58, 0.005, 0.012]} />
-          <meshStandardMaterial color="#3ca48f" emissive="#2b8396" emissiveIntensity={0.48} />
-        </mesh>
+        <StadiometerHeadboard heightM={heightM} />
       </group>
     );
   }

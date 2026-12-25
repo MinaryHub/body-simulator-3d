@@ -50,6 +50,8 @@ export interface CardioParams {
   hrIntrinsic: number;
   hrMax: number;
   strokeVolumeRest: number;
+  /** Trained-heart stroke-volume multiplier; resting output is held while the rate falls. */
+  svBoost: number;
   arterialCompliance: number;
   mapSetpoint: number;
   vo2MaxMlKgMin: number;
@@ -135,7 +137,12 @@ function stepCardioOnce(
   // ---- Heart rate: intrinsic rate modulated by both autonomic limbs + metabolic reserve ----
   const metsMax = Math.max(4, p.vo2MaxMlKgMin / 3.5);
   const reserveFrac = clamp01((d.mets - 1) / (metsMax - 1));
-  const autonomicHr = (p.hrIntrinsic * (1 + 0.72 * sympEff)) / (1 + 1.45 * vagalEff);
+  // Resting cardiac output is set by metabolic demand, not by how much the heart can eject,
+  // so a trained ventricle meets the same demand at proportionally fewer beats. Dividing the
+  // autonomic rate by the stroke-volume boost reproduces the bradycardia of training while
+  // leaving resting output, and the rate reachable at maximal effort, unchanged.
+  const autonomicHr =
+    (p.hrIntrinsic * (1 + 0.72 * sympEff)) / ((1 + 1.45 * vagalEff) * p.svBoost);
   const tempDrive = Math.max(0, d.coreTempC - 37) * 9.5; // ~10 bpm per °C
   const volumeDrive = Math.max(0, 1 - d.volumeRatio) * 55; // compensatory tachycardia
   const hrTarget = clampNum(
@@ -170,7 +177,9 @@ function stepCardioOnce(
   st.cardiacOutput = (st.heartRate * st.strokeVolume) / 1000;
 
   // ---- Systemic vascular resistance ----
-  const svrRest = p.mapSetpoint / ((64 * p.strokeVolumeRest) / 1000);
+  // Reference resistance at a 64 bpm, untrained-stroke-volume output, so a trained heart's
+  // larger stroke volume does not read as a raised resting blood pressure.
+  const svrRest = p.mapSetpoint / ((64 * (p.strokeVolumeRest / p.svBoost)) / 1000);
   const vasodilation =
     0.42 * reserveFrac +
     0.14 * d.digestiveDemand01 +

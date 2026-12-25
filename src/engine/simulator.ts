@@ -319,6 +319,7 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
     hrIntrinsic: body.hrIntrinsicBpm,
     hrMax: body.hrMaxBpm,
     strokeVolumeRest: body.strokeVolumeRestMl,
+    svBoost: body.strokeVolumeBoost,
     arterialCompliance: body.arterialComplianceMlPerMmHg,
     mapSetpoint: body.mapSetpointMmHg,
     vo2MaxMlKgMin: body.vo2MaxMlKgMin,

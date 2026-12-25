@@ -15,6 +15,7 @@ import { STEP_MINUTES, runSimulation } from '../simulator';
 import type {
   BioStepState,
   ScenarioConfig,
+  FitnessLevel,
   SimulationResult,
   TimelineEvent,
   UserProfile,
@@ -106,6 +107,36 @@ describe('Anthropometry and derived body constants', () => {
     expect(female.bodyFatPct).toBeGreaterThan(body.bodyFatPct + 6);
     // and therefore a smaller water fraction
     expect(female.totalBodyWaterL).toBeLessThan(body.totalBodyWaterL);
+  });
+
+  it('trades heart rate for stroke volume across fitness levels at constant output', () => {
+    const levels: FitnessLevel[] = ['sedentary', 'average', 'active', 'athlete'];
+    const seen = levels.map((fitnessLevel) => {
+      const res = run('fit', [], {}, { ...DEFAULT_USER_PROFILE, fitnessLevel });
+      const { cardio } = atClock(res, 7).vitals;
+      return {
+        fitnessLevel,
+        hr: cardio.heartRateBpm,
+        sv: cardio.strokeVolumeMl,
+        co: cardio.cardiacOutputLMin,
+      };
+    });
+
+    for (let i = 1; i < seen.length; i++) {
+      // Training raises what each beat ejects and lowers how often the heart must beat.
+      expect(seen[i].sv).toBeGreaterThan(seen[i - 1].sv);
+      expect(seen[i].hr).toBeLessThan(seen[i - 1].hr);
+    }
+
+    // The point of the trade: resting output is set by metabolic demand, so it stays put.
+    // An endurance athlete's resting rate lands in the 45-55 range that defines the
+    // bradycardia of training, while an untrained subject sits near 70.
+    for (const s of seen) {
+      expectInRange(`${s.fitnessLevel} resting output`, s.co, 4.0, 6.0);
+    }
+    expectInRange('sedentary resting HR', seen[0].hr, 64, 82);
+    expectInRange('athlete resting HR', seen[3].hr, 42, 56);
+    expectInRange('athlete stroke volume', seen[3].sv, 90, 115);
   });
 });
 
