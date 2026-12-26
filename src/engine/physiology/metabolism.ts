@@ -81,6 +81,10 @@ export interface MetabolismParams {
 }
 
 export interface MetabolismDrivers {
+  /** 1 outside the luteal phase; about 0.89 at its peak. */
+  cycleInsulinFactor: number;
+  /** 0 ~ 1 of the luteal hormonal state. */
+  luteal01: number;
   carbAbsorptionGMin: number;
   fatAbsorptionGMin: number;
   proteinAbsorptionGMin: number;
@@ -281,7 +285,14 @@ export function stepMetabolism(
   // the body is preparing to get up.
   const cortisolResistance = 1 - 0.32 * clamp01((d.cortisolRelative - 0.2) / 0.55);
   const si =
-    SI_REF * p.insulinSensitivity * (1 - 0.18 * d.adrenaline01) * d.inflammation01 * cortisolResistance;
+    SI_REF *
+    p.insulinSensitivity *
+    (1 - 0.18 * d.adrenaline01) *
+    d.inflammation01 *
+    cortisolResistance *
+    // The luteal phase costs about a tenth of insulin sensitivity: enough to show in a
+    // glucose tolerance test, and enough to matter to anyone managing diabetes.
+    d.cycleInsulinFactor;
   const xTarget = Math.max(0, xb + si * (st.insulin - INSULIN_BASE));
   st.insulinAction = st.insulinAction + P2 * (xTarget - st.insulinAction) * dtMin;
   if (st.insulinAction < 0) st.insulinAction = 0;
@@ -399,7 +410,13 @@ export function stepMetabolism(
 
   st.mets = d.mets;
   const tempQ10 = Math.pow(1.1, (d.coreTempC - 37) / 1); // ~10% per °C (Q10 effect)
-  st.eeKcalMin = p.bmrKcalMin * d.mets * tempQ10 + st.tefRateKcalMin;
+  // Progesterone is thermogenic in its own right: resting metabolic rate runs some three to
+  // nine percent higher through the luteal phase. Without it the raised hypothalamic
+  // set-point has nothing to work with -- cutaneous vasoconstriction is already at its floor
+  // at rest, so there is no further heat to save, and the waking temperature rises by half
+  // what it should. The extra heat is what carries the rest of the way.
+  const lutealThermogenesis = 1 + 0.045 * d.luteal01;
+  st.eeKcalMin = p.bmrKcalMin * d.mets * tempQ10 * lutealThermogenesis + st.tefRateKcalMin;
   st.expenditureKcal += st.eeKcalMin * dtMin;
 
   // At rest the fuel mix is set by substrate availability: insulin and glucose push toward

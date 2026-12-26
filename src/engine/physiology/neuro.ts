@@ -78,6 +78,8 @@ export interface NeuroParams {
 }
 
 export interface NeuroDrivers {
+  /** 0 ~ 0.5 of luteal sleep disruption; 0 outside it and for male bodies. */
+  lutealSleepPenalty: number;
   timeMin: number; // minutes since 06:00
   isSleeping: boolean;
   stressInput: number; // 0 ~ 1 psychological load
@@ -271,7 +273,9 @@ export function stepNeuro(
       (0.72 + 0.72 * st.pressureAtOnset) *
         (1 - 0.3 * st.occupancy) *
         (1 - 0.3 * clamp01((d.ambientTempC - 24) / 10)) *
-        (1 + 0.2 * st.alcoholAtOnset),
+        (1 + 0.2 * st.alcoholAtOnset) *
+        // Slow-wave sleep is measurably reduced in the luteal phase.
+        (1 - 0.3 * d.lutealSleepPenalty),
       0.3,
       1.7,
     );
@@ -289,7 +293,11 @@ export function stepNeuro(
       // The rebound half of a drinking night: once the alcohol clears, the suppressed REM
       // comes back as fragmented, shallow sleep in the small hours.
       (st.minutesAsleep > 210 ? st.alcoholAtOnset * 0.75 : 0) +
-      clamp01(d.acetaldehyde / 40) * 0.35;
+      clamp01(d.acetaldehyde / 40) * 0.35 +
+      // Sleep is measurably worse in the luteal phase: less slow-wave sleep, more
+      // awakenings, a lower efficiency. The warmer core is part of the reason, and the
+      // rest is progesterone's own metabolites acting on the same receptors as a sedative.
+      d.lutealSleepPenalty * 0.7;
     // Deep sleep protects against arousal; REM and N1 are fragile.
     const arousalThreshold = resolved.stage === 'n3' ? 0.85 : resolved.stage === 'n2' ? 0.6 : 0.42;
 

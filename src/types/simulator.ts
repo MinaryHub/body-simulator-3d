@@ -45,6 +45,14 @@ export interface UserProfile {
   fitnessLevel?: FitnessLevel;
   /** ALDH2 genotype proxy; defaults derive from ethnicity when omitted. */
   aldh2?: Aldh2Activity;
+  /**
+   * Day of the ovarian cycle at the start of the simulated day, 1-based, where day 1 is the
+   * first day of bleeding. Applies to female profiles below the usual age of menopause.
+   * Defaults to 1, the early follicular phase, where both hormones are at their floor.
+   */
+  cycleDay?: number;
+  /** Whole cycle length in days (21 ~ 40); the luteal half is held at 14. Defaults to 28. */
+  cycleLengthDays?: number;
   overrides: CalibrationOverrides;
 }
 
@@ -263,6 +271,10 @@ export interface CardiovascularState {
   baroreflexSensitivityMsMmHg: number; // 2 ~ 25
   bloodVolumeL: number;
   cerebralPerfusionIndex: number; // 0 ~ 100 (100 = fully protected autoregulation)
+  cycleDay: number; // 0 when not applicable
+  cyclePhase: string; // menstrual | follicular | ovulatory | luteal | n/a
+  oestradiolPgMl: number;
+  progesteroneNgMl: number;
   cerebralBloodFlowMlMin100g: number; // 8 ~ 130 (rest ~50)
   cerebralPerfusionPressureMmHg: number; // 25 ~ 190
   autoregulationReserveMmHg: number; // -60 ~ 90

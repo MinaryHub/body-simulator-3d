@@ -226,6 +226,102 @@ describe('Sleep architecture and the overnight cardiovascular profile', () => {
   });
 });
 
+describe('The ovarian cycle, and the systems underneath it', () => {
+  const idx = (min: number) => Math.round(min / STEP_MINUTES);
+  const woman = (cycleDay: number): UserProfile => ({
+    ...DEFAULT_USER_PROFILE,
+    sex: 'female',
+    age: 30,
+    weightKg: 58,
+    heightCm: 163,
+    cycleDay,
+  });
+  const meal = () => [createMealEventFromFood('korean_bibimbap', 360)];
+  const follicular = () => run('cycle-f', meal(), {}, woman(7));
+  const luteal = () => run('cycle-l', meal(), {}, woman(21));
+
+  it('puts the hormones where an assay would find them', () => {
+    const f = run('hormone-f', [], {}, woman(7)).steps[idx(600)].vitals.cardio;
+    const peak = run('hormone-o', [], {}, woman(13)).steps[idx(600)].vitals.cardio;
+    const l = run('hormone-l', [], {}, woman(21)).steps[idx(600)].vitals.cardio;
+
+    expectInRange('early follicular oestradiol', f.oestradiolPgMl, 25, 60);
+    expectInRange('pre-ovulatory oestradiol', peak.oestradiolPgMl, 200, 400);
+    expectInRange('mid-luteal progesterone', l.progesteroneNgMl, 10, 20);
+    expect(f.progesteroneNgMl).toBeLessThan(1);
+    expect(l.cyclePhase).toBe('luteal');
+  });
+
+  it('raises the defended core temperature by the third of a degree that tracking relies on', () => {
+    const f = follicular();
+    const l = luteal();
+    const wake = (r: SimulationResult) => r.steps[idx(10)].vitals.thermal.coreTempC;
+    const mid = (r: SimulationResult) => r.steps[idx(600)].vitals.thermal.coreTempC;
+
+    // The biphasic shift is the whole basis of reading a cycle from waking temperature. It
+    // is a set-point shift and not a failure to lose heat, so it holds all day rather than
+    // appearing and fading, and progesterone's own thermogenesis carries part of it: at
+    // rest the skin is already as constricted as it goes, so there is no heat left to save.
+    expectInRange('luteal temperature rise on waking', wake(l) - wake(f), 0.25, 0.55);
+    expectInRange('luteal temperature rise at midday', mid(l) - mid(f), 0.25, 0.55);
+    expect(l.steps[idx(600)].vitals.metab.energyExpenditureKcalMin).toBeGreaterThan(
+      f.steps[idx(600)].vitals.metab.energyExpenditureKcalMin,
+    );
+  });
+
+  it('lowers the defended PaCO2, and lets the kidney keep the pH', () => {
+    const f = follicular().steps[idx(600)].vitals;
+    const l = luteal().steps[idx(600)].vitals;
+
+    // Progesterone is a central respiratory stimulant. The same mechanism, far larger, is
+    // why pregnancy runs at a PaCO2 near 30.
+    expectInRange('luteal fall in PaCO2', f.resp.paCo2MmHg - l.resp.paCo2MmHg, 2, 5.5);
+    // The kidney answers by letting bicarbonate go, so the pH barely moves: this is a
+    // compensated respiratory alkalosis, not an uncompensated one.
+    expect(l.renal.bicarbonateMmolL).toBeLessThan(f.renal.bicarbonateMmolL);
+    expect(l.resp.arterialPh - f.resp.arterialPh).toBeLessThan(0.05);
+    expectInRange('luteal pH', l.resp.arterialPh, 7.38, 7.46);
+  });
+
+  it('costs insulin sensitivity, by enough to show in a glucose curve', () => {
+    const auc = (r: SimulationResult) =>
+      r.steps
+        .slice(idx(360), idx(360) + 36)
+        .reduce((t, s) => t + Math.max(0, s.vitals.metab.glucoseMgDl - 90) * STEP_MINUTES, 0);
+
+    // About a tenth of insulin sensitivity goes in the luteal phase. It is enough to show in
+    // a tolerance test and enough to matter to anyone managing diabetes.
+    const rise = auc(luteal()) / auc(follicular()) - 1;
+    expectInRange('luteal rise in glucose AUC', rise * 100, 1.5, 15);
+  });
+
+  it('takes slow-wave sleep away', () => {
+    const f = follicular().steps[idx(1400)].vitals.neuro;
+    const l = luteal().steps[idx(1400)].vitals.neuro;
+    expect(l.minutesInDeepSleep).toBeLessThan(f.minutesInDeepSleep);
+  });
+
+  it('leaves male and post-menopausal bodies untouched', () => {
+    const male = run('cycle-m', [], {}, { ...DEFAULT_USER_PROFILE, sex: 'male', cycleDay: 21 });
+    const older = run('cycle-pm', [], {}, {
+      ...DEFAULT_USER_PROFILE,
+      sex: 'female',
+      age: 62,
+      cycleDay: 21,
+    });
+
+    for (const r of [male, older]) {
+      const c = r.steps[idx(600)].vitals.cardio;
+      expect(c.cycleDay).toBe(0);
+      expect(c.cyclePhase).toBe('n/a');
+    }
+    // And a profile that says nothing about a cycle day gets the follicular floor, so
+    // nothing that existed before this behaves differently.
+    const defaulted = run('cycle-default', [], {}, { ...DEFAULT_USER_PROFILE, sex: 'female', age: 30 });
+    expect(defaulted.steps[idx(600)].vitals.cardio.progesteroneNgMl).toBeLessThan(1);
+  });
+});
+
 describe('The cerebral circulation: what the brain actually answers to', () => {
   const idx = (min: number) => Math.round(min / STEP_MINUTES);
 

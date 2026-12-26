@@ -76,9 +76,17 @@ const HCO3_TAU_ORGANIC_RECOVERY_MIN = 26;
 /** The kidney adjusting its own set-point, on the other hand, is a matter of days. */
 const HCO3_TAU_RENAL_MIN = 300;
 
-export function createElectrolyteState(): ElectrolyteState {
-  const bicarbonate = HCO3_SETPOINT;
-  const ph = hendersonHasselbalch(bicarbonate, 40);
+/**
+ * `standingPaCo2` is the PaCO2 this body has been living at, not the one it starts the first
+ * minute with. A luteal-phase body has been breathing three or four mmHg down for a week and
+ * its kidney has long since answered; starting it at a follicular bicarbonate would make the
+ * whole simulated day a transient, the same mistake that made the inflammatory marker read
+ * as a slow climb before it was seeded at its own steady state.
+ */
+export function createElectrolyteState(standingPaCo2 = 40): ElectrolyteState {
+  const renalOffset = clampNum(0.35 * (standingPaCo2 - 40), -8, 8);
+  const bicarbonate = clampNum(HCO3_SETPOINT + renalOffset, 8, 38);
+  const ph = hendersonHasselbalch(bicarbonate, standingPaCo2);
   return {
     bicarbonate,
     ph,
@@ -90,9 +98,9 @@ export function createElectrolyteState(): ElectrolyteState {
     kFastShift: 0,
     kSlowShift: 0,
     kBaseline: K_SETPOINT,
-    paCo2Slow: 40,
+    paCo2Slow: standingPaCo2,
     organicDeficit: 0,
-    renalOffset: 0,
+    renalOffset,
   };
 }
 

@@ -75,6 +75,16 @@ import {
   stepCerebral,
   type CerebralDrivers,
 } from './physiology/cerebral';
+import {
+  createReproductiveState,
+  stepReproductive,
+  lutealTempOffsetC,
+  progesteroneVentilatoryDrive,
+  cycleInsulinSensitivity,
+  lutealFluidRetention,
+  lutealSleepPenalty,
+  type ReproductiveParams,
+} from './physiology/reproductive';
 import { sleepDipFor,
   circadianTempOffset,
   createNeuroState,
@@ -374,12 +384,24 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
   };
   const resp = createRespState(respParams);
 
+  // The cycle runs for female bodies below the usual age of menopause. Day 1 is the first
+  // day of bleeding and is the default, so a profile that says nothing about it behaves as
+  // it did before: both hormones are at their floor in the early follicular phase.
+  const cycleParams: ReproductiveParams = {
+    cycleLengthDays: profile.cycleLengthDays ?? 28,
+    startDay: profile.cycleDay ?? 1,
+  };
+  const reproductive = createReproductiveState(
+    profile.sex === 'female' && profile.age < 52,
+    cycleParams,
+  );
+
   const thermalParams: ThermalParams = {
     bsaM2: body.bsaM2,
     heatCapacityKjPerC: body.heatCapacityKjPerC,
     bodyFatPct: body.bodyFatPct,
   };
-  const thermal = createThermalState();
+  const thermal = createThermalState(lutealTempOffsetC(reproductive));
 
   const renalParams: RenalParams = {
     baselineBodyWaterL: body.totalBodyWaterL,
@@ -641,6 +663,10 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
         ),
         bloodVolumeL: r2(renal.plasmaVolumeL / (1 - body.hematocrit)),
         cerebralPerfusionIndex: Math.round(cerebral.perfusionIndex),
+        cycleDay: reproductive.active ? reproductive.cycleDay : 0,
+        cyclePhase: reproductive.active ? reproductive.phase : 'n/a',
+        oestradiolPgMl: Math.round(reproductive.oestradiol),
+        progesteroneNgMl: r1(reproductive.progesterone),
         cerebralBloodFlowMlMin100g: r1(cerebral.flowMlMin100g),
         cerebralPerfusionPressureMmHg: Math.round(cerebral.perfusionPressure),
         autoregulationReserveMmHg: Math.round(cerebral.autoregulationReserveMmHg),
@@ -1094,6 +1120,8 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
     lactate: 1,
     workFrac: 0.1,
     muscleGlycogen01: 0.72,
+    cycleInsulinFactor: 1,
+    luteal01: 0,
   };
   const neuroDrivers: NeuroDrivers = {
     timeMin: 0,
@@ -1115,6 +1143,7 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
     bladderUrge: 0,
     ambientTempC,
     effort01: 0,
+    lutealSleepPenalty: 0,
   };
   const cerebral = createCerebralState();
   const cerebralDrivers: CerebralDrivers = {
@@ -1132,7 +1161,9 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
     rem01: 0,
     slowWave01: 0,
   };
-  const electrolytes = createElectrolyteState();
+  // Seeded at the PaCO2 this body has been living at, which in the luteal phase is already
+  // several mmHg below the textbook forty.
+  const electrolytes = createElectrolyteState(40 - progesteroneVentilatoryDrive(reproductive));
   const electrolyteDrivers: ElectrolyteDrivers = {
     paCo2: 40,
     lactate: 1,
@@ -1167,6 +1198,7 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
     circadianOffsetC: 0,
     movement01: 0,
     isSleeping: false,
+    lutealOffsetC: 0,
   };
   const cardioDrivers: CardioDrivers = {
     sympathetic01: 0.28,
@@ -1203,6 +1235,7 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
     bicarbonate: 24.5,
     ph: 7.4,
     effort01: 0,
+    progesteroneDrive: 0,
   };
   const renalDrivers: RenalDrivers = {
     waterAbsorptionMlMin: 0,
@@ -1217,6 +1250,7 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
     caffeinePlasmaMg: 0,
     isSleeping: false,
     ambientTempC,
+    lutealRetention: 0,
   };
   const biomechDrivers = {
     loads,
@@ -1306,6 +1340,7 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
     giDrivers.isSleeping = isSleeping;
     giDrivers.intraAbdominalPressure = intraAbdominalPressure;
     giDrivers.coreTempC = thermal.coreTempC;
+    stepReproductive(reproductive, cycleParams, minute);
     stepGi(gi, giDrivers, dt, body.stomachCapacityMl, profile.weightKg);
     const gastricFill01 = clamp01(gi.stomachVolumeMl / (body.stomachCapacityMl * 0.7));
     const digestiveDemand01 = clamp01(gi.duodenalKcalPerMin / 3);
@@ -1348,6 +1383,8 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
     metabDrivers.cck = gi.cck;
     metabDrivers.coreTempC = thermal.coreTempC;
     prevGlucose = metab.glucose;
+    metabDrivers.cycleInsulinFactor = cycleInsulinSensitivity(reproductive);
+    metabDrivers.luteal01 = reproductive.luteal01;
     stepMetabolism(metab, metabParams, metabDrivers, dt);
 
     // Rolling postprandial peak tracker for the reactive-dip detector
@@ -1376,6 +1413,7 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
     neuroDrivers.bladderUrge = clampNum((renal.bladderMl / body.bladderCapacityMl) * 115 - 12, 0, 100);
     neuroDrivers.ambientTempC = ambientTempC;
     neuroDrivers.effort01 = effortReserve(exercise.vo2MlKgMin, exerciseParams.vo2MaxMlKgMin);
+    neuroDrivers.lutealSleepPenalty = lutealSleepPenalty(reproductive);
     stepNeuro(neuro, neuroParams, neuroDrivers, dt);
 
     // ---------- 4b. Systemic inflammation ----------
@@ -1476,6 +1514,7 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
     thermalDrivers.circadianOffsetC = circadianTempOffset(minute);
     thermalDrivers.movement01 = movement01;
     thermalDrivers.isSleeping = isSleeping;
+    thermalDrivers.lutealOffsetC = lutealTempOffsetC(reproductive);
     stepThermal(thermal, thermalParams, thermalDrivers, dt);
 
     // ---------- 7. Cardiovascular ----------
@@ -1522,6 +1561,7 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
     respDrivers.bicarbonate = electrolytes.bicarbonate;
     respDrivers.ph = electrolytes.ph;
     respDrivers.effort01 = effortReserve(exercise.vo2MlKgMin, exerciseParams.vo2MaxMlKgMin);
+    respDrivers.progesteroneDrive = progesteroneVentilatoryDrive(reproductive);
     stepResp(resp, respParams, respDrivers, dt);
     hypoxia01 = clamp01((97 - resp.spo2) / 6);
 
@@ -1537,6 +1577,7 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
     renalDrivers.alcohol01 = alcohol01;
     renalDrivers.caffeinePlasmaMg = neuro.caffeinePlasmaMg;
     renalDrivers.isSleeping = isSleeping;
+    renalDrivers.lutealRetention = lutealFluidRetention(reproductive);
     stepRenal(renal, renalParams, renalDrivers, dt);
 
     // ---------- 9b. Acid-base and electrolytes ----------

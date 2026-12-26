@@ -107,6 +107,15 @@ const ENVIRONMENT_SLIDERS: Array<{
   },
 ];
 
+/** The phase a given day falls in, counting the luteal half back from the next period. */
+function cyclePhaseLabel(day: number, length: number): string {
+  const ovulation = length - 14;
+  if (day <= 5) return '월경기';
+  if (day < ovulation - 1) return '난포기';
+  if (day <= ovulation + 1) return '배란기';
+  return '황체기';
+}
+
 export const LeftStudioPanel: React.FC<LeftStudioPanelProps> = ({
   activeTab,
   onTabChange,
@@ -485,6 +494,28 @@ export const LeftStudioPanel: React.FC<LeftStudioPanelProps> = ({
                   </button>
                 </div>
               </div>
+
+              {profile.sex === 'female' && profile.age < 52 && (
+                <div className="slider-row">
+                  <div className="slider-label">
+                    <label htmlFor="profile-cycle-day">월경주기 (1일 = 월경 첫날)</label>
+                    <span className="tabular value-tag">
+                      {profile.cycleDay ?? 1}일 · {cyclePhaseLabel(profile.cycleDay ?? 1, profile.cycleLengthDays ?? 28)}
+                    </span>
+                  </div>
+                  <input
+                    id="profile-cycle-day"
+                    type="range"
+                    min={1}
+                    max={profile.cycleLengthDays ?? 28}
+                    step={1}
+                    value={profile.cycleDay ?? 1}
+                    onChange={(e) =>
+                      onProfileChange({ ...profile, cycleDay: Number(e.target.value) })
+                    }
+                  />
+                </div>
+              )}
 
               <div className="slider-row">
                 <div className="slider-label">

@@ -387,6 +387,8 @@ export interface RespDrivers {
   ph: number;
   /** 0 ~ 1 of the reserve above resting metabolism. */
   effort01: number;
+  /** mmHg by which progesterone lowers the defended PaCO2. */
+  progesteroneDrive: number;
 }
 
 export function createRespState(p: RespParams): RespState {
@@ -427,8 +429,15 @@ export function stepResp(st: RespState, p: RespParams, d: RespDrivers, dtMin: nu
   // formula describes, which is what a compensated metabolic acidosis actually settles at;
   // above normal the body does hypoventilate, but far less freely, because holding on to
   // carbon dioxide costs oxygen.
+  // Progesterone is a central respiratory stimulant, so the luteal phase defends a PaCO2
+  // three to four mmHg below the follicular one. The kidney answers by letting bicarbonate
+  // go and the pH barely moves. The same mechanism, much larger, is why pregnancy runs near
+  // thirty.
   const metabolicTarget =
-    40 - 1.0 * Math.max(0, 24.5 - d.bicarbonate) + 0.55 * Math.max(0, d.bicarbonate - 24.5);
+    40 -
+    1.0 * Math.max(0, 24.5 - d.bicarbonate) +
+    0.55 * Math.max(0, d.bicarbonate - 24.5) -
+    d.progesteroneDrive;
   // And it is not instant. Carbon dioxide crosses the blood-brain barrier freely and
   // bicarbonate does not, so the central chemoreceptors take hours to see a metabolic acid
   // load in full. Applying the whole correction immediately is what turned a forty-minute
@@ -522,6 +531,8 @@ export interface ThermalParams {
 }
 
 export interface ThermalDrivers {
+  /** Luteal rise in the defended core temperature (C); 0 outside it and for male bodies. */
+  lutealOffsetC: number;
   eeKcalMin: number;
   ambientTempC: number;
   humidityPct: number;
@@ -538,9 +549,15 @@ export interface ThermalDrivers {
   workFrac: number;
 }
 
-export function createThermalState(): ThermalStateInternal {
+/**
+ * `lutealOffsetC` seeds the core temperature at the value this body has been holding, not at
+ * the textbook one. A luteal body has been defending the higher set-point for a week; start
+ * it at the follicular temperature and the first hours of the simulated day are spent
+ * climbing to where it already was.
+ */
+export function createThermalState(lutealOffsetC = 0): ThermalStateInternal {
   return {
-    coreTempC: 36.8,
+    coreTempC: 36.8 + lutealOffsetC,
     skinTempC: 33.2,
     skinBloodFlow01: 0.16,
     sweatRateGMin: 0,
@@ -582,7 +599,11 @@ function stepThermalOnce(
   // why core temperature climbs to a new plateau during a steady effort and holds there
   // instead of being driven back to rest: the body is not failing to cool, it is regulating
   // around a higher value. Roughly 0.8 °C at a sustainable effort and 1.05 °C at maximum.
-  const setpoint = 36.75 + d.circadianOffsetC + 1.05 * Math.pow(clamp01(d.workFrac), 0.6);
+  // The luteal rise is a set-point shift like the circadian one, not a failure to lose heat:
+  // the body defends the higher value, which is why the temperature holds for a fortnight
+  // and why tracking it tells you the cycle.
+  const setpoint =
+    36.75 + d.circadianOffsetC + 1.05 * Math.pow(clamp01(d.workFrac), 0.6) + d.lutealOffsetC;
   const error = st.coreTempC - setpoint;
 
   // The hypothalamus does not read core temperature alone. It integrates it with skin
@@ -696,6 +717,8 @@ export interface RenalParams {
 }
 
 export interface RenalDrivers {
+  /** 0 ~ 1 of the luteal phase; progesterone's effect on the mineralocorticoid axis. */
+  lutealRetention: number;
   /** Fluid secreted into the gut lumen (mL/min), drawn from body water. */
   gutSecretionMlMin: number;
   waterAbsorptionMlMin: number;
@@ -777,7 +800,16 @@ export function stepRenal(
   st.adh = approach(st.adh, adhTarget, 9, dtMin);
 
   // ---- Aldosterone: volume/sodium conservation ----
-  const aldoTarget = clampNum(26 + volumeDeficit01 * 50 - Math.max(0, sodiumConc - 142) * 8, 0, 100);
+  // Progesterone competes with aldosterone at the mineralocorticoid receptor, so it is
+  // natriuretic on its own account. What is actually measured is mild retention, because
+  // losing the sodium provokes a compensating rise in aldosterone that overshoots it. That
+  // overshoot is the bloating, and it is why the net effect runs the opposite way to the
+  // direct one.
+  const aldoTarget = clampNum(
+    26 + volumeDeficit01 * 50 - Math.max(0, sodiumConc - 142) * 8 + d.lutealRetention * 13,
+    0,
+    100,
+  );
   st.aldosterone = approach(st.aldosterone, aldoTarget, 35, dtMin);
 
   // ---- Glomerular filtration (autoregulated between MAP 80-180) ----
