@@ -69,6 +69,8 @@ export interface CardioParams {
 }
 
 export interface CardioDrivers {
+  /** Arterial pH; protons compete with calcium at the contractile proteins. */
+  ph: number;
   sympathetic01: number;
   vagal01: number;
   mets: number;
@@ -200,7 +202,12 @@ function stepCardioOnce(
     (1 + 0.16 * d.movement01) *
     musclePump *
     (1 - 0.06 * clamp01(d.skinBloodFlow01));
-  const contractility = 1 + 0.45 * sympEff;
+  // Acidaemia is negatively inotropic: protons compete with calcium for troponin C, so the
+  // same calcium transient produces less force. It is why a patient in shock stops responding
+  // to catecholamines once the pH falls far enough, and it puts a ceiling on what hard
+  // exercise can get out of the heart that sympathetic drive alone would not.
+  const acidosisInotropy = 1 - 0.42 * clamp01((7.34 - d.ph) / 0.22);
+  const contractility = (1 + 0.45 * sympEff) * acidosisInotropy;
   const svTarget = clampNum(
     p.strokeVolumeRest * preload * contractility * (fillingFactor / 0.98),
     30,
@@ -347,6 +354,8 @@ function stepCardioOnce(
 // ====================================================================================
 
 export interface RespState {
+  /** The PaCO2 the chemoreceptors are currently defending (mmHg). */
+  defendedCo2: number;
   respiratoryRate: number;
   tidalVolume: number;
   minuteVentilation: number;
@@ -381,10 +390,17 @@ export interface RespDrivers {
   isSleeping: boolean;
   alcohol01: number;
   mets: number;
+  /** Plasma bicarbonate from the electrolyte module (mmol/L). */
+  bicarbonate: number;
+  /** Arterial pH as it stood at the end of the previous minute. */
+  ph: number;
+  /** 0 ~ 1 of the reserve above resting metabolism. */
+  effort01: number;
 }
 
 export function createRespState(p: RespParams): RespState {
   return {
+    defendedCo2: 40,
     respiratoryRate: 13,
     tidalVolume: p.tidalVolumeRestMl,
     minuteVentilation: (13 * p.tidalVolumeRestMl) / 1000,
@@ -415,14 +431,29 @@ export function stepResp(st: RespState, p: RespParams, d: RespDrivers, dtMin: nu
   st.thoracicRatio = clampNum(0.3 + (1 - excursion01) * 1.1 + d.sympathetic01 * 0.18, 0.25, 0.95);
 
   // ---- Chemoreflex: alveolar ventilation needed to defend PaCO2 ----
-  const paCo2Setpoint = 40;
-  // Metabolic acidosis (lactate/ketones) lowers the defended PaCO2 (respiratory compensation)
-  const acidLoad = Math.max(0, d.lactate - 1.2) * 1.4 + Math.max(0, d.ketones - 0.3) * 1.8;
+  // Respiratory compensation, keyed to the bicarbonate the kidney and the buffers have left
+  // rather than to the lactate that took it. The slope below normal is the one Winter's
+  // formula describes, which is what a compensated metabolic acidosis actually settles at;
+  // above normal the body does hypoventilate, but far less freely, because holding on to
+  // carbon dioxide costs oxygen.
+  const metabolicTarget =
+    40 - 1.0 * Math.max(0, 24.5 - d.bicarbonate) + 0.55 * Math.max(0, d.bicarbonate - 24.5);
+  // And it is not instant. Carbon dioxide crosses the blood-brain barrier freely and
+  // bicarbonate does not, so the central chemoreceptors take hours to see a metabolic acid
+  // load in full. Applying the whole correction immediately is what turned a forty-minute
+  // run into a respiratory alkalosis: the loop drove the pH past neutral and kept going.
+  st.defendedCo2 = approach(st.defendedCo2, metabolicTarget, 28, dtMin);
   // Peripheral chemoreceptors add a hypoxic ventilatory response once PaO2 falls below the
   // high 60s. It is what keeps arterial saturation in the high 80s at 3000 m instead of the
   // low 70s the alveolar gas equation alone would predict, and it costs a few mmHg of CO2.
   const hypoxicDrive = clamp01((68 - st.paO2) / 26);
-  const defendedCo2 = clampNum(paCo2Setpoint - acidLoad * 1.6 - hypoxicDrive * 16, 22, 46);
+  // The hypoxic drive was tuned against saturation alone, and it was set hard enough to blow
+  // PaCO2 down into the low twenties at 4500 m, where a real climber sits near thirty. The
+  // ceiling on it is the alkalosis it creates: the central chemoreceptors push back as the pH
+  // rises, which is exactly why acclimatisation needs the kidney to clear the bicarbonate out
+  // of the way before ventilation can rise any further.
+  const alkalineBrake = 1 - 0.45 * clamp01((d.ph - 7.42) / 0.12);
+  const defendedCo2 = clampNum(st.defendedCo2 - hypoxicDrive * 17 * alkalineBrake, 18, 48);
   const vaRequired = (863 * Math.max(0.05, d.vco2LMin)) / defendedCo2; // L/min
 
   // ---- Breathing pattern selection (minimises work of breathing) ----
@@ -438,7 +469,12 @@ export function stepResp(st: RespState, p: RespParams, d: RespDrivers, dtMin: nu
   const effectiveVt = Math.max(60, st.tidalVolume - p.deadSpaceMl);
   // Sympathetic drive adds breaths beyond the metabolic requirement -> hypocapnia. Only the
   // excess over ordinary resting tone counts: a calm awake person is not hyperventilating.
-  const anxietyGain = 1 + 0.62 * Math.max(0, d.sympathetic01 - 0.38);
+  // Exercise has to be taken back out of it. Central command raises sympathetic outflow more
+  // than any emotion does, but the breathing it calls for is already in the carbon dioxide
+  // being produced; counting it here as well drove PaCO2 into the twenties at a workload that
+  // should hold it near forty, and turned the acidosis of hard exercise into an alkalosis.
+  const arousalBeyondEffort = Math.max(0, d.sympathetic01 - 0.38 - 0.62 * clamp01(d.effort01));
+  const anxietyGain = 1 + 0.62 * arousalBeyondEffort;
   const rrTarget = clampNum(
     ((vaRequired * 1000) / effectiveVt) * anxietyGain * (d.isSleeping ? 0.88 : 1) +
       d.alcohol01 * 0.8,
@@ -462,8 +498,10 @@ export function stepResp(st: RespState, p: RespParams, d: RespDrivers, dtMin: nu
   st.spo2 = severinghausSpo2(st.paO2);
 
   // ---- Acid-base ----
-  const hco3 = clampNum(24.2 - Math.max(0, d.lactate - 1.2) * 0.85 - Math.max(0, d.ketones - 0.3) * 1.1, 12, 30);
-  st.ph = clampNum(6.1 + Math.log10(hco3 / (0.03 * st.paCo2)), 7.1, 7.66);
+  // The metabolic side of the equation now comes from the electrolyte module, which holds
+  // bicarbonate as a pool that is titrated in minutes and put back over hours. All that is
+  // left to do here is combine it with the carbon dioxide this breath actually produced.
+  st.ph = clampNum(6.1 + Math.log10(d.bicarbonate / (0.03 * st.paCo2)), 7.0, 7.7);
 }
 
 // ====================================================================================

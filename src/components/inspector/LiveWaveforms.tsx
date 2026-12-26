@@ -10,6 +10,8 @@ interface LiveWaveformsProps {
   diastolicMmHg: number;
   spo2Pct: number;
   skinBloodFlowPct: number;
+  potassiumMmolL: number;
+  ionisedCalciumMmolL: number;
 }
 
 /**
@@ -40,13 +42,43 @@ function samplePleth(u: number): number {
 /**
  * Generates an authentic single-beat P-QRS-T ECG deflection for normalized beat phase u in [0, 1).
  */
-function sampleEcg(u: number): number {
-  const p = 0.16 * Math.exp(-Math.pow((u - 0.16) / 0.045, 2));
-  const q = -0.18 * Math.exp(-Math.pow((u - 0.31) / 0.014, 2));
-  const r = 1.0 * Math.exp(-Math.pow((u - 0.345) / 0.014, 2));
-  const s = -0.28 * Math.exp(-Math.pow((u - 0.382) / 0.016, 2));
-  const t = 0.28 * Math.exp(-Math.pow((u - 0.62) / 0.075, 2));
-  return p + q + r + s + t;
+/**
+ * One beat, as a sum of Gaussians, shaped by the two electrolytes the myocardium reads.
+ *
+ * Potassium sets the resting membrane potential, so it rewrites the trace from end to end:
+ * as it rises, repolarisation becomes abrupt and the T wave grows tall and narrow, the
+ * atria stop depolarising and the P wave flattens away, and conduction slows until the QRS
+ * widens towards the sine wave of an arrest. As it falls the T wave flattens instead and a
+ * U wave emerges behind it. Ionised calcium sets the length of the plateau, so it moves the
+ * T wave in time rather than in size: a low calcium is a long QT.
+ *
+ * These are the textbook changes clinicians read a strip for, and they come out of the same
+ * values the engine is already computing.
+ */
+function sampleEcg(u: number, potassium: number, ionisedCalcium: number): number {
+  const kDev = potassium - 4.25;
+  const hyper = Math.max(0, kDev);
+  const hypo = Math.max(0, -kDev);
+
+  // Atrial depolarisation fades as potassium climbs, towards atrial standstill.
+  const pAmp = Math.max(0, 0.16 - hyper * 0.075);
+  // Conduction slows, so the whole QRS is drawn out in time.
+  const qrsWiden = 1 + hyper * 0.3;
+  // Repolarisation: taller and narrower as potassium rises, flatter as it falls.
+  const tAmp = Math.min(1.05, Math.max(0.03, 0.28 + kDev * 0.3));
+  const tWidth = Math.max(0.034, 0.075 - hyper * 0.016 + hypo * 0.012);
+  // The plateau, and with it the QT interval, lengthens when ionised calcium is low.
+  const tCentre = 0.62 + (1.24 - ionisedCalcium) * 0.26;
+  // A U wave surfaces behind the T wave in hypokalaemia.
+  const uAmp = Math.min(0.14, hypo * 0.1);
+
+  const p = pAmp * Math.exp(-Math.pow((u - 0.16) / 0.045, 2));
+  const q = -0.18 * Math.exp(-Math.pow((u - 0.31) / (0.014 * qrsWiden), 2));
+  const r = 1.0 * Math.exp(-Math.pow((u - 0.345) / (0.014 * qrsWiden), 2));
+  const s = -0.28 * Math.exp(-Math.pow((u - 0.382) / (0.016 * qrsWiden), 2));
+  const t = tAmp * Math.exp(-Math.pow((u - tCentre) / tWidth, 2));
+  const uw = uAmp * Math.exp(-Math.pow((u - (tCentre + 0.14)) / 0.05, 2));
+  return p + q + r + s + t + uw;
 }
 
 export const LiveWaveforms: React.FC<LiveWaveformsProps> = ({
@@ -59,6 +91,8 @@ export const LiveWaveforms: React.FC<LiveWaveformsProps> = ({
   diastolicMmHg,
   spo2Pct,
   skinBloodFlowPct,
+  potassiumMmolL,
+  ionisedCalciumMmolL,
 }) => {
   const ecgCanvasRef = useRef<HTMLCanvasElement>(null);
   const artCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -73,6 +107,8 @@ export const LiveWaveforms: React.FC<LiveWaveformsProps> = ({
     diastolicMmHg,
     spo2Pct,
     skinBloodFlowPct,
+    potassiumMmolL,
+    ionisedCalciumMmolL,
   });
 
   useEffect(() => {
@@ -86,6 +122,8 @@ export const LiveWaveforms: React.FC<LiveWaveformsProps> = ({
       diastolicMmHg,
       spo2Pct,
       skinBloodFlowPct,
+      potassiumMmolL,
+      ionisedCalciumMmolL,
     };
   }, [
     heartRateBpm,
@@ -97,6 +135,8 @@ export const LiveWaveforms: React.FC<LiveWaveformsProps> = ({
     diastolicMmHg,
     spo2Pct,
     skinBloodFlowPct,
+    potassiumMmolL,
+    ionisedCalciumMmolL,
   ]);
 
   useEffect(() => {
@@ -140,7 +180,7 @@ export const LiveWaveforms: React.FC<LiveWaveformsProps> = ({
             // Subtle respiratory sinus arrhythmia proportional to HRV
             const rsa = 1 + Math.sin(sampleT * (p.respiratoryRateBpm / 60) * Math.PI * 2) * jitterAmp;
             const beatPhase = ((sampleT * baseHz * rsa) % 1 + 1) % 1;
-            const val = sampleEcg(beatPhase);
+            const val = sampleEcg(beatPhase, p.potassiumMmolL, p.ionisedCalciumMmolL);
             const y = h * 0.68 - val * (h * 0.5);
             if (x === 0) ctx.moveTo(x, y);
             else ctx.lineTo(x, y);

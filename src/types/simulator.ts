@@ -342,7 +342,12 @@ export interface RenalFluidState {
   plasmaVolumeL: number;
   plasmaOsmolalityMOsm: number; // 275 ~ 310
   sodiumMmolL: number; // 128 ~ 150
-  potassiumMmolL: number; // 3.2 ~ 5.4
+  potassiumMmolL: number; // 2.2 ~ 8.0
+  chlorideMmolL: number; // 88 ~ 120
+  bicarbonateMmolL: number; // 8 ~ 38
+  baseExcessMmolL: number; // -30 ~ 30
+  anionGapMmolL: number; // 3 ~ 40
+  ionisedCalciumMmolL: number; // 0.85 ~ 1.5
   gfrMlMin: number; // 55 ~ 150
   urineFlowMlMin: number; // 0.2 ~ 12
   urineOsmolalityMOsm: number; // 60 ~ 1200

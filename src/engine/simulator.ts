@@ -65,6 +65,11 @@ import {
   type ThermalDrivers,
   type ThermalParams,
 } from './physiology/homeostasis';
+import {
+  createElectrolyteState,
+  stepElectrolytes,
+  type ElectrolyteDrivers,
+} from './physiology/electrolytes';
 import { sleepDipFor,
   circadianTempOffset,
   createNeuroState,
@@ -702,7 +707,12 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
         plasmaVolumeL: r2(renal.plasmaVolumeL),
         plasmaOsmolalityMOsm: r1(renal.osmolality),
         sodiumMmolL: r1(sodiumConc),
-        potassiumMmolL: r2(renal.potassium),
+        potassiumMmolL: r2(electrolytes.potassium),
+        chlorideMmolL: r1(electrolytes.chloride),
+        bicarbonateMmolL: r1(electrolytes.bicarbonate),
+        baseExcessMmolL: r1(electrolytes.baseExcess),
+        anionGapMmolL: r1(electrolytes.anionGap),
+        ionisedCalciumMmolL: r2(electrolytes.ionisedCalcium),
         gfrMlMin: Math.round(renal.gfr),
         urineFlowMlMin: r2(renal.urineFlowMlMin),
         urineOsmolalityMOsm: Math.round(renal.urineOsmolality),
@@ -1097,6 +1107,19 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
     ambientTempC,
     effort01: 0,
   };
+  const electrolytes = createElectrolyteState();
+  const electrolyteDrivers: ElectrolyteDrivers = {
+    paCo2: 40,
+    lactate: 1,
+    ketones: 0.12,
+    insulin: 9,
+    adrenaline01: 0,
+    aldosterone: 30,
+    effort01: 0,
+    potassiumAbsorptionMmolMin: 0,
+    sodium: 140,
+    albuminGDl: 4.3,
+  };
   const immuneDrivers: ImmuneDrivers = {
     timeMin: 0,
     sleepDebtMin: 0,
@@ -1137,6 +1160,7 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
     movement01: 0,
     isSleeping: false,
     painDrive01: 0,
+    ph: 7.4,
   };
   const respDrivers: RespDrivers = {
     vco2LMin: 0.2,
@@ -1151,6 +1175,9 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
     isSleeping: false,
     alcohol01: 0,
     mets: 1.2,
+    bicarbonate: 24.5,
+    ph: 7.4,
+    effort01: 0,
   };
   const renalDrivers: RenalDrivers = {
     waterAbsorptionMlMin: 0,
@@ -1447,6 +1474,7 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
     cardioDrivers.movement01 = movement01;
     cardioDrivers.isSleeping = isSleeping;
     cardioDrivers.painDrive01 = clamp01(neuro.painPerception / 100);
+    cardioDrivers.ph = electrolytes.ph;
     stepCardio(cardio, cardioParams, cardioDrivers, dt);
 
     // ---------- 8. Respiration ----------
@@ -1463,6 +1491,12 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
     respDrivers.isSleeping = isSleeping;
     respDrivers.alcohol01 = alcohol01;
     respDrivers.mets = effectiveMets;
+    // Bicarbonate and pH are last minute's, because the electrolyte module needs this
+    // minute's PaCO2 to produce them. A minute's lag on a pool with a time constant of hours
+    // is immaterial; the other way round would lag the fast half of the system instead.
+    respDrivers.bicarbonate = electrolytes.bicarbonate;
+    respDrivers.ph = electrolytes.ph;
+    respDrivers.effort01 = effortReserve(exercise.vo2MlKgMin, exerciseParams.vo2MaxMlKgMin);
     stepResp(resp, respParams, respDrivers, dt);
     hypoxia01 = clamp01((97 - resp.spo2) / 6);
 
@@ -1479,6 +1513,29 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
     renalDrivers.caffeinePlasmaMg = neuro.caffeinePlasmaMg;
     renalDrivers.isSleeping = isSleeping;
     stepRenal(renal, renalParams, renalDrivers, dt);
+
+    // ---------- 9b. Acid-base and electrolytes ----------
+    electrolyteDrivers.paCo2 = resp.paCo2;
+    electrolyteDrivers.lactate = metab.lactate;
+    electrolyteDrivers.ketones = metab.ketones;
+    electrolyteDrivers.insulin = metab.insulin;
+    electrolyteDrivers.adrenaline01 = clamp01(neuro.adrenaline / 100);
+    electrolyteDrivers.aldosterone = renal.aldosterone;
+    electrolyteDrivers.effort01 = effortReserve(exercise.vo2MlKgMin, exerciseParams.vo2MaxMlKgMin);
+    // No food table carries potassium, so it is estimated from the energy being absorbed at
+    // the ~20 mmol per 1000 kcal a mixed diet runs at. It sets the slow drift of the
+    // whole-body level, not the minute-to-minute shifts, so the approximation is a cheap one.
+    electrolyteDrivers.potassiumAbsorptionMmolMin =
+      (gi.carbAbsorptionGMin * 4 + gi.proteinAbsorptionGMin * 4 + gi.fatAbsorptionGMin * 9) * 0.02;
+    electrolyteDrivers.sodium = sodiumConcentration(renal);
+    // Albumin concentrates and dilutes with the plasma it is dissolved in, so a dehydrated
+    // subject reads a higher one. It matters here because albumin carries most of the gap.
+    electrolyteDrivers.albuminGDl = clampNum(
+      4.3 * (renalParams.baselinePlasmaL / Math.max(1.5, renal.plasmaVolumeL)),
+      3.2,
+      5.6,
+    );
+    stepElectrolytes(electrolytes, electrolyteDrivers, dt);
     if (renal.bladderMl >= body.bladderCapacityMl * 0.82) {
       voidBladder(renal);
       voidCount++;

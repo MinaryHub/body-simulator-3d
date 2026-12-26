@@ -226,6 +226,126 @@ describe('Sleep architecture and the overnight cardiovascular profile', () => {
   });
 });
 
+describe('Acid-base and electrolytes: the loops that tie the organs together', () => {
+  const RUN_START = 600; // 10:00
+  const RUN_MIN = 40;
+  const session = (mets: number): TimelineEvent => ({
+    id: 'run',
+    type: 'exercise',
+    label: 'run',
+    timeMin: RUN_START,
+    durationMin: RUN_MIN,
+    exerciseMets: mets,
+  });
+  const idx = (min: number) => Math.round(min / STEP_MINUTES);
+
+  it('raises plasma potassium during contraction and clears it within minutes', () => {
+    const res = run('k-exercise', [session(9)]);
+    const rest = res.steps[idx(RUN_START - 30)].vitals.renal.potassiumMmolL;
+    const work = res.steps[idx(RUN_START + 30)].vitals.renal.potassiumMmolL;
+    const after = res.steps[idx(RUN_START + RUN_MIN + 15)].vitals.renal.potassiumMmolL;
+
+    // A contracting muscle leaks potassium faster than the pump retrieves it. Five and a half
+    // to six and a half is ordinary at the end of a hard effort and would be an emergency at
+    // rest, which is exactly why the value has to be read against what the body is doing.
+    expectInRange('exercising potassium', work, 5.2, 6.8);
+    expect(work).toBeGreaterThan(rest + 0.9);
+    // And it comes back within minutes, not hours: the pump catches up as soon as the
+    // action potentials stop.
+    expect(after).toBeLessThan(rest + 0.4);
+  });
+
+  it('drops potassium after a meal, because insulin pumps it into cells', () => {
+    const res = run('k-meal', [createMealEventFromFood('korean_bibimbap', 720)]);
+    const before = res.steps[idx(700)].vitals.renal.potassiumMmolL;
+    const peakInsulin = res.steps[idx(800)].vitals;
+
+    // The same mechanism that treats a dangerous potassium in A&E operates after lunch.
+    expect(peakInsulin.metab.insulinUUmL).toBeGreaterThan(25);
+    expect(peakInsulin.renal.potassiumMmolL).toBeLessThan(before - 0.25);
+    expectInRange('postprandial potassium', peakInsulin.renal.potassiumMmolL, 3.3, 4.2);
+  });
+
+  it('produces a wide-gap acidosis in exercise and a normal-gap one at altitude', () => {
+    const hard = run('gap-exercise', [session(10)]);
+    const high = run('gap-altitude', [], { altitudeM: 4500 });
+
+    const ex = hard.steps[idx(RUN_START + 30)].vitals;
+    const exRest = hard.steps[idx(RUN_START - 30)].vitals;
+    const alt = high.steps[idx(1380)].vitals;
+    const altStart = high.steps[idx(10)].vitals;
+
+    // Lactic acidosis: bicarbonate is titrated by an acid whose anion stays in the plasma, so
+    // the gap widens and chloride does not move.
+    expect(ex.resp.arterialPh).toBeLessThan(7.37);
+    expectInRange('exercising bicarbonate', ex.renal.bicarbonateMmolL, 15, 22);
+    expect(ex.renal.anionGapMmolL).toBeGreaterThan(exRest.renal.anionGapMmolL + 3);
+    expect(Math.abs(ex.renal.chlorideMmolL - exRest.renal.chlorideMmolL)).toBeLessThan(5);
+    expect(ex.renal.baseExcessMmolL).toBeLessThan(-3);
+
+    // Altitude: the kidney throws bicarbonate away to let the hyperventilation continue, and
+    // chloride takes its place. Same low bicarbonate, entirely different gap.
+    expect(alt.renal.bicarbonateMmolL).toBeLessThan(altStart.renal.bicarbonateMmolL - 3);
+    expect(alt.renal.chlorideMmolL).toBeGreaterThan(altStart.renal.chlorideMmolL + 5);
+    expect(Math.abs(alt.renal.anionGapMmolL - altStart.renal.anionGapMmolL)).toBeLessThan(3);
+    // Which is the whole point of the exercise: it brings the pH back down towards normal.
+    expect(alt.resp.arterialPh).toBeLessThan(high.steps[idx(120)].vitals.resp.arterialPh);
+  });
+
+  it('compensates a metabolic acidosis through the lung, without overshooting into alkalosis', () => {
+    const res = run('compensation', [session(10)]);
+    const work = res.steps[idx(RUN_START + 30)].vitals.resp;
+
+    // Blowing off carbon dioxide is how the lung buys back some of the pH. What it must not
+    // do is buy back more than was lost: the compensation is partial, because the central
+    // chemoreceptors sit behind a barrier that bicarbonate does not cross quickly.
+    expect(work.paCo2MmHg).toBeLessThan(41);
+    expectInRange('compensating PaCO2', work.paCo2MmHg, 30, 41);
+    expect(work.arterialPh).toBeLessThan(7.4);
+    expect(work.arterialPh).toBeGreaterThan(7.2);
+  });
+
+  it('repairs a lactic acidosis in an hour, not in a day', () => {
+    const res = run('repair', [session(10)]);
+    const nadir = res.steps[idx(RUN_START + 30)].vitals.renal.bicarbonateMmolL;
+    const hourAfter = res.steps[idx(RUN_START + RUN_MIN + 60)].vitals;
+
+    // Oxidising the lactate consumes the proton that came with it and hands the bicarbonate
+    // straight back, so this is not the kidney's slow repair. An hour later the base deficit
+    // is nearly gone, which is what blood gases after a race actually show.
+    expect(hourAfter.metab.lactateMmolL).toBeLessThan(2);
+    expect(hourAfter.renal.bicarbonateMmolL).toBeGreaterThan(nadir + 2.5);
+    expect(hourAfter.renal.baseExcessMmolL).toBeGreaterThan(-3.5);
+  });
+
+  it('lowers ionised calcium when carbon dioxide is blown off', () => {
+    const high = run('ica', [], { altitudeM: 4500 });
+    const sea = run('ica-sea', []);
+    const alk = high.steps[idx(120)].vitals;
+    const normal = sea.steps[idx(120)].vitals;
+
+    // Albumin's calcium sites are also proton sites. Take the protons away and the albumin
+    // takes the calcium instead, from a total calcium that has not changed at all. It is the
+    // tingling and the carpal spasm of a panic attack.
+    expect(alk.resp.arterialPh).toBeGreaterThan(7.45);
+    expect(alk.renal.ionisedCalciumMmolL).toBeLessThan(normal.renal.ionisedCalciumMmolL - 0.04);
+    expectInRange('ionised calcium in alkalosis', alk.renal.ionisedCalciumMmolL, 1.0, 1.21);
+  });
+
+  it('keeps a resting day inside the reference ranges for every electrolyte', () => {
+    const res = run('electrolyte-baseline', []);
+    for (const minute of [360, 660, 1020]) {
+      const e = res.steps[idx(minute)].vitals.renal;
+      expectInRange(`potassium at ${minute}`, e.potassiumMmolL, 3.5, 5.2);
+      expectInRange(`bicarbonate at ${minute}`, e.bicarbonateMmolL, 21, 28);
+      expectInRange(`chloride at ${minute}`, e.chlorideMmolL, 96, 110);
+      expectInRange(`anion gap at ${minute}`, e.anionGapMmolL, 6, 16);
+      expectInRange(`base excess at ${minute}`, e.baseExcessMmolL, -3, 3);
+      expectInRange(`ionised calcium at ${minute}`, e.ionisedCalciumMmolL, 1.13, 1.33);
+    }
+  });
+});
+
 describe('Exercise: oxygen uptake kinetics, the lactate threshold and what a session costs', () => {
   const RUN_START = 240; // 10:00
   const RUN_MIN = 40;

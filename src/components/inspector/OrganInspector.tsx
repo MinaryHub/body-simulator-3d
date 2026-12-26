@@ -236,6 +236,72 @@ interface VitalTile {
 
 const VITAL_TILES: VitalTile[] = [
   {
+    key: 'potassium',
+    label: '칼륨 (K⁺)',
+    unit: ' mmol/L',
+    low: 3.5,
+    high: 5.2,
+    get: (s) => ({
+      value: s.vitals.renal.potassiumMmolL,
+      text: s.vitals.renal.potassiumMmolL.toFixed(2),
+    }),
+  },
+  {
+    key: 'hco3',
+    label: '중탄산염 (HCO₃⁻)',
+    unit: ' mmol/L',
+    low: 22,
+    high: 27,
+    get: (s) => ({
+      value: s.vitals.renal.bicarbonateMmolL,
+      text: s.vitals.renal.bicarbonateMmolL.toFixed(1),
+    }),
+  },
+  {
+    key: 'anionGap',
+    label: '음이온차',
+    unit: ' mmol/L',
+    low: 8,
+    high: 14,
+    get: (s) => ({
+      value: s.vitals.renal.anionGapMmolL,
+      text: s.vitals.renal.anionGapMmolL.toFixed(1),
+    }),
+  },
+  {
+    key: 'baseExcess',
+    label: '염기과잉 (BE)',
+    unit: ' mmol/L',
+    low: -2,
+    high: 2,
+    get: (s) => ({
+      value: s.vitals.renal.baseExcessMmolL,
+      text: s.vitals.renal.baseExcessMmolL.toFixed(1),
+    }),
+  },
+  {
+    key: 'chloride',
+    label: '염소 (Cl⁻)',
+    unit: ' mmol/L',
+    low: 98,
+    high: 107,
+    get: (s) => ({
+      value: s.vitals.renal.chlorideMmolL,
+      text: s.vitals.renal.chlorideMmolL.toFixed(0),
+    }),
+  },
+  {
+    key: 'iCa',
+    label: '이온화 칼슘',
+    unit: ' mmol/L',
+    low: 1.15,
+    high: 1.33,
+    get: (s) => ({
+      value: s.vitals.renal.ionisedCalciumMmolL,
+      text: s.vitals.renal.ionisedCalciumMmolL.toFixed(2),
+    }),
+  },
+  {
     key: 'vo2',
     label: 'VO₂ (%최대)',
     unit: ' %',
@@ -526,6 +592,8 @@ export const OrganInspector: React.FC<OrganInspectorProps> = ({
         diastolicMmHg={v.cardio.diastolicBpMmHg}
         spo2Pct={v.resp.spo2Pct}
         skinBloodFlowPct={v.thermal.skinBloodFlowPct}
+        potassiumMmolL={v.renal.potassiumMmolL}
+        ionisedCalciumMmolL={v.renal.ionisedCalciumMmolL}
       />
 
       <Hypnogram steps={steps} activeMinute={step.timeMin} onSelectTime={onSelectTime} />
