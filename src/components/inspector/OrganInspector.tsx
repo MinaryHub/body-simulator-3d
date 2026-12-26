@@ -236,6 +236,39 @@ interface VitalTile {
 
 const VITAL_TILES: VitalTile[] = [
   {
+    key: 'cbf',
+    label: '뇌혈류',
+    unit: ' mL/100g/분',
+    low: 42,
+    high: 60,
+    get: (s) => ({
+      value: s.vitals.cardio.cerebralBloodFlowMlMin100g,
+      text: s.vitals.cardio.cerebralBloodFlowMlMin100g.toFixed(1),
+    }),
+  },
+  {
+    key: 'autoreserve',
+    label: '자동조절 여유',
+    unit: ' mmHg',
+    low: 8,
+    high: 90,
+    get: (s) => ({
+      value: s.vitals.cardio.autoregulationReserveMmHg,
+      text: String(s.vitals.cardio.autoregulationReserveMmHg),
+    }),
+  },
+  {
+    key: 'orthostatic',
+    label: '기립 시 혈압강하',
+    unit: ' mmHg',
+    low: 0,
+    high: 20,
+    get: (s) => ({
+      value: s.vitals.cardio.orthostaticDropMmHg,
+      text: String(s.vitals.cardio.orthostaticDropMmHg),
+    }),
+  },
+  {
     key: 'potassium',
     label: '칼륨 (K⁺)',
     unit: ' mmol/L',

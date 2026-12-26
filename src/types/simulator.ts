@@ -263,6 +263,10 @@ export interface CardiovascularState {
   baroreflexSensitivityMsMmHg: number; // 2 ~ 25
   bloodVolumeL: number;
   cerebralPerfusionIndex: number; // 0 ~ 100 (100 = fully protected autoregulation)
+  cerebralBloodFlowMlMin100g: number; // 8 ~ 130 (rest ~50)
+  cerebralPerfusionPressureMmHg: number; // 25 ~ 190
+  autoregulationReserveMmHg: number; // -60 ~ 90
+  presyncopePct: number; // 0 ~ 100
   orthostaticDropMmHg: number; // systolic drop on standing
 }
 

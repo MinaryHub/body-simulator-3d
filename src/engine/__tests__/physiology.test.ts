@@ -226,6 +226,88 @@ describe('Sleep architecture and the overnight cardiovascular profile', () => {
   });
 });
 
+describe('The cerebral circulation: what the brain actually answers to', () => {
+  const idx = (min: number) => Math.round(min / STEP_MINUTES);
+
+  it('holds flow across the autoregulating plateau at rest', () => {
+    const res = run('cbf-rest', []);
+    for (const minute of [360, 660, 1020]) {
+      const c = res.steps[idx(minute)].vitals.cardio;
+      expectInRange(`cerebral blood flow at ${minute}`, c.cerebralBloodFlowMlMin100g, 42, 60);
+      expect(c.presyncopePct).toBe(0);
+      expect(c.autoregulationReserveMmHg).toBeGreaterThan(0);
+    }
+  });
+
+  it('cancels hypocapnic constriction against hypoxic dilation at altitude', () => {
+    const high = run('cbf-altitude', [], { altitudeM: 4500 });
+    const sea = run('cbf-sea', []);
+    const alt = high.steps[idx(720)].vitals;
+    const low = sea.steps[idx(720)].vitals;
+
+    // Both terms are large and they point opposite ways: the thin air dilates the cerebral
+    // vessels and the hyperventilation answering it constricts them. The flow that comes out
+    // is close to ordinary, which no single term would have predicted.
+    expect(alt.resp.paO2MmHg).toBeLessThan(55);
+    expect(alt.resp.paCo2MmHg).toBeLessThan(34);
+    expectInRange(
+      'cerebral blood flow at 4500 m',
+      alt.cardio.cerebralBloodFlowMlMin100g,
+      low.cardio.cerebralBloodFlowMlMin100g * 0.82,
+      low.cardio.cerebralBloodFlowMlMin100g * 1.35,
+    );
+  });
+
+  it('follows the brain\'s own metabolism through the night', () => {
+    const res = run('cbf-sleep', []);
+    const steps = res.steps.filter((s) => s.vitals.neuro.sleepStage !== 'wake');
+    const deep = steps.filter((s) => s.vitals.neuro.sleepStage === 'n3');
+    const rem = steps.filter((s) => s.vitals.neuro.sleepStage === 'rem');
+    if (deep.length === 0 || rem.length === 0) return;
+
+    const mean = (xs: typeof steps) =>
+      xs.reduce((t, s) => t + s.vitals.cardio.cerebralBloodFlowMlMin100g, 0) / xs.length;
+
+    // Flow follows the cortex. Deep sleep runs it down; REM runs it at waking rates or above,
+    // which is part of why a dream feels like being awake.
+    expect(mean(rem)).toBeGreaterThan(mean(deep));
+  });
+
+  it('puts an old, dry, post-prandial body at the edge of its reserve on standing', () => {
+    const young = run('cbf-young', [createMealEventFromFood('korean_bibimbap', 720)]);
+    const old = run('cbf-old', [createMealEventFromFood('korean_bibimbap', 720)], {}, {
+      ...DEFAULT_USER_PROFILE,
+      age: 78,
+      fitnessLevel: 'sedentary',
+    });
+
+    const afterMeal = (r: SimulationResult) => r.steps[idx(780)].vitals.cardio;
+
+    // The reflex slows with age, and a meal holds blood in the gut for an hour or two after
+    // it. Post-prandial hypotension is a real and under-recognised cause of falls, and the
+    // two together are what take an old person to the floor rather than either alone.
+    // Diagnostically, a systolic fall of more than 20 mmHg within two hours of eating is
+    // what post-prandial hypotension means. The old body clears that bar and the young one
+    // does not, from the same meal.
+    expect(afterMeal(old).orthostaticDropMmHg).toBeGreaterThan(20);
+    expect(afterMeal(young).orthostaticDropMmHg).toBeLessThan(20);
+    expect(afterMeal(old).orthostaticDropMmHg).toBeGreaterThan(
+      afterMeal(young).orthostaticDropMmHg + 5,
+    );
+    // And both rise from a quiet baseline: it is the meal doing it, not their age alone.
+    expect(afterMeal(old).orthostaticDropMmHg).toBeGreaterThan(
+      old.steps[idx(700)].vitals.cardio.orthostaticDropMmHg + 8,
+    );
+    // The old body's perfusion pressure is not lower -- stiffer arteries see to that, and
+    // reading the pressure alone would call it the safer of the two. What has gone is the
+    // room underneath it: ageing lifts the bottom of the autoregulating range, so the same
+    // pressure sits closer to the edge of where flow stops being defended.
+    expect(afterMeal(old).autoregulationReserveMmHg).toBeLessThan(
+      afterMeal(young).autoregulationReserveMmHg,
+    );
+  });
+});
+
 describe('Acid-base and electrolytes: the loops that tie the organs together', () => {
   const RUN_START = 600; // 10:00
   const RUN_MIN = 40;

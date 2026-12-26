@@ -335,18 +335,9 @@ function stepCardioOnce(
   );
   st.splanchnicFlowPct = approach(st.splanchnicFlowPct, splanchnicTarget, 4, dtMin);
 
-  // ---- Orthostatic tolerance & cerebral autoregulation ----
-  st.orthostaticDrop = clampNum(
-    4 + Math.max(0, 1 - d.volumeRatio) * 90 + d.alcohol01 * 10 - vagalEff * 3,
-    0,
-    45,
-  );
-  const mapStanding = st.map - d.upright01 * (st.orthostaticDrop * 0.35);
-  st.cerebralPerfusion = clampNum(
-    100 - Math.max(0, 70 - mapStanding) * 2.4 - Math.max(0, mapStanding - 150) * 0.8,
-    35,
-    100,
-  );
+  // Orthostatic tolerance and everything above the neck now live in the cerebral module,
+  // which reads the blood gases as well as the pressure. These two fields are written back
+  // from it so the existing readouts keep working.
 }
 
 // ====================================================================================
@@ -474,7 +465,13 @@ export function stepResp(st: RespState, p: RespParams, d: RespDrivers, dtMin: nu
   // being produced; counting it here as well drove PaCO2 into the twenties at a workload that
   // should hold it near forty, and turned the acidosis of hard exercise into an alkalosis.
   const arousalBeyondEffort = Math.max(0, d.sympathetic01 - 0.38 - 0.62 * clamp01(d.effort01));
-  const anxietyGain = 1 + 0.62 * arousalBeyondEffort;
+  // And it is self-limiting. The alkalosis over-breathing creates suppresses the drive that
+  // caused it, which is why nobody can voluntarily hyperventilate for long, and why anxious
+  // breathing settles at a mild hypocapnia instead of running away. Without the brake the
+  // model sat at a PaCO2 of 34 and a pH of 7.47 through the whole waking day, which is a
+  // blood gas no resting person walks around with.
+  const alkalosisBrake = 1 - 0.75 * clamp01((d.ph - 7.42) / 0.07);
+  const anxietyGain = 1 + 0.62 * arousalBeyondEffort * alkalosisBrake;
   const rrTarget = clampNum(
     ((vaRequired * 1000) / effectiveVt) * anxietyGain * (d.isSleeping ? 0.88 : 1) +
       d.alcohol01 * 0.8,

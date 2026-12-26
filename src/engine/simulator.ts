@@ -70,6 +70,11 @@ import {
   stepElectrolytes,
   type ElectrolyteDrivers,
 } from './physiology/electrolytes';
+import {
+  createCerebralState,
+  stepCerebral,
+  type CerebralDrivers,
+} from './physiology/cerebral';
 import { sleepDipFor,
   circadianTempOffset,
   createNeuroState,
@@ -635,7 +640,11 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
           clampNum(16 - profile.age * 0.11 - neuro.sympathetic * 0.05, 2, 26),
         ),
         bloodVolumeL: r2(renal.plasmaVolumeL / (1 - body.hematocrit)),
-        cerebralPerfusionIndex: Math.round(cardio.cerebralPerfusion),
+        cerebralPerfusionIndex: Math.round(cerebral.perfusionIndex),
+        cerebralBloodFlowMlMin100g: r1(cerebral.flowMlMin100g),
+        cerebralPerfusionPressureMmHg: Math.round(cerebral.perfusionPressure),
+        autoregulationReserveMmHg: Math.round(cerebral.autoregulationReserveMmHg),
+        presyncopePct: Math.round(cerebral.presyncope01 * 100),
         orthostaticDropMmHg: Math.round(cardio.orthostaticDrop),
       },
       resp: {
@@ -1107,6 +1116,22 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
     ambientTempC,
     effort01: 0,
   };
+  const cerebral = createCerebralState();
+  const cerebralDrivers: CerebralDrivers = {
+    map: 88,
+    paCo2: 40,
+    paO2: 95,
+    upright01: 1,
+    volumeRatio: 1,
+    sympathetic01: 0,
+    vagal01: 0.5,
+    splanchnicFlowPct: 21,
+    alcohol01: 0,
+    age: profile.age,
+    isSleeping: false,
+    rem01: 0,
+    slowWave01: 0,
+  };
   const electrolytes = createElectrolyteState();
   const electrolyteDrivers: ElectrolyteDrivers = {
     paCo2: 40,
@@ -1536,6 +1561,23 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
       5.6,
     );
     stepElectrolytes(electrolytes, electrolyteDrivers, dt);
+
+    // ---------- 9c. The cerebral circulation ----------
+    cerebralDrivers.map = cardio.map;
+    cerebralDrivers.paCo2 = resp.paCo2;
+    cerebralDrivers.paO2 = resp.paO2;
+    cerebralDrivers.upright01 = upright01;
+    cerebralDrivers.volumeRatio = renal.plasmaVolumeL / renalParams.baselinePlasmaL;
+    cerebralDrivers.sympathetic01 = clamp01(neuro.sympathetic / 100);
+    cerebralDrivers.vagal01 = clamp01(neuro.vagal / 100);
+    cerebralDrivers.splanchnicFlowPct = cardio.splanchnicFlowPct;
+    cerebralDrivers.alcohol01 = alcohol01;
+    cerebralDrivers.isSleeping = isSleeping;
+    cerebralDrivers.rem01 = neuro.stage === 'rem' ? 1 : 0;
+    cerebralDrivers.slowWave01 = clamp01(neuro.slowWaveActivity / 100);
+    stepCerebral(cerebral, cerebralDrivers, dt);
+    cardio.cerebralPerfusion = cerebral.perfusionIndex;
+    cardio.orthostaticDrop = cerebral.orthostaticDropMmHg;
     if (renal.bladderMl >= body.bladderCapacityMl * 0.82) {
       voidBladder(renal);
       voidCount++;
