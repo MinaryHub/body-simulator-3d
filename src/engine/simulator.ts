@@ -85,6 +85,13 @@ import {
   lutealSleepPenalty,
   type ReproductiveParams,
 } from './physiology/reproductive';
+import {
+  createThyroidState,
+  stepThyroid,
+  metabolicRateFactor,
+  thyroidChronotropy,
+  type ThyroidDrivers,
+} from './physiology/thyroid';
 import { sleepDipFor,
   circadianTempOffset,
   createNeuroState,
@@ -666,6 +673,11 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
         cycleDay: reproductive.active ? reproductive.cycleDay : 0,
         cyclePhase: reproductive.active ? reproductive.phase : 'n/a',
         oestradiolPgMl: Math.round(reproductive.oestradiol),
+        tshMIuL: r2(thyroid.tsh),
+        freeT4PmolL: r1(thyroid.freeT4),
+        freeT3PmolL: r2(thyroid.freeT3),
+        reverseT3NmolL: r2(thyroid.reverseT3),
+        metabolicRatePct: r1(metabolicRateFactor(thyroid) * 100),
         progesteroneNgMl: r1(reproductive.progesterone),
         cerebralBloodFlowMlMin100g: r1(cerebral.flowMlMin100g),
         cerebralPerfusionPressureMmHg: Math.round(cerebral.perfusionPressure),
@@ -1122,6 +1134,8 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
     muscleGlycogen01: 0.72,
     cycleInsulinFactor: 1,
     luteal01: 0,
+    thyroidFactor: 1,
+    clockHour: 6,
   };
   const neuroDrivers: NeuroDrivers = {
     timeMin: 0,
@@ -1144,6 +1158,20 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
     ambientTempC,
     effort01: 0,
     lutealSleepPenalty: 0,
+  };
+  const thyroid = createThyroidState();
+  // The leptin this body carries when fed is what a fall is measured against, so a lean
+  // person does not read as permanently starving.
+  // A well-fed day's mean, which is what a fall is measured against: not the peak after a
+  // meal, and not the trough of a fast.
+  const leptinFed = clampNum(0.52 * body.fatMassKg * 0.72, 0.5, 60);
+  const thyroidDrivers: ThyroidDrivers = {
+    timeMin: 0,
+    leptin: leptinFed,
+    leptinFed,
+    cortisol: 330,
+    il6: 1,
+    skinTempC: 33.2,
   };
   const cerebral = createCerebralState();
   const cerebralDrivers: CerebralDrivers = {
@@ -1218,6 +1246,7 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
     isSleeping: false,
     painDrive01: 0,
     ph: 7.4,
+    thyroidChronotropyBpm: 0,
   };
   const respDrivers: RespDrivers = {
     vco2LMin: 0.2,
@@ -1341,6 +1370,12 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
     giDrivers.intraAbdominalPressure = intraAbdominalPressure;
     giDrivers.coreTempC = thermal.coreTempC;
     stepReproductive(reproductive, cycleParams, minute);
+    thyroidDrivers.timeMin = minute;
+    thyroidDrivers.leptin = metab.leptin;
+    thyroidDrivers.cortisol = neuro.cortisol;
+    thyroidDrivers.il6 = immune.il6;
+    thyroidDrivers.skinTempC = thermal.skinTempC;
+    stepThyroid(thyroid, thyroidDrivers, dt);
     stepGi(gi, giDrivers, dt, body.stomachCapacityMl, profile.weightKg);
     const gastricFill01 = clamp01(gi.stomachVolumeMl / (body.stomachCapacityMl * 0.7));
     const digestiveDemand01 = clamp01(gi.duodenalKcalPerMin / 3);
@@ -1385,6 +1420,8 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
     prevGlucose = metab.glucose;
     metabDrivers.cycleInsulinFactor = cycleInsulinSensitivity(reproductive);
     metabDrivers.luteal01 = reproductive.luteal01;
+    metabDrivers.thyroidFactor = metabolicRateFactor(thyroid);
+    metabDrivers.clockHour = ((minute + 360) % 1440) / 60;
     stepMetabolism(metab, metabParams, metabDrivers, dt);
 
     // Rolling postprandial peak tracker for the reactive-dip detector
@@ -1539,6 +1576,7 @@ export function runSimulation(profile: UserProfile, scenario: ScenarioConfig): S
     cardioDrivers.isSleeping = isSleeping;
     cardioDrivers.painDrive01 = clamp01(neuro.painPerception / 100);
     cardioDrivers.ph = electrolytes.ph;
+    cardioDrivers.thyroidChronotropyBpm = thyroidChronotropy(thyroid);
     stepCardio(cardio, cardioParams, cardioDrivers, dt);
 
     // ---------- 8. Respiration ----------

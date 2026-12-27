@@ -274,6 +274,11 @@ export interface CardiovascularState {
   cycleDay: number; // 0 when not applicable
   cyclePhase: string; // menstrual | follicular | ovulatory | luteal | n/a
   oestradiolPgMl: number;
+  tshMIuL: number; // 0.08 ~ 14
+  freeT4PmolL: number; // 5 ~ 36
+  freeT3PmolL: number; // 1.4 ~ 12
+  reverseT3NmolL: number; // 0.08 ~ 1.4
+  metabolicRatePct: number; // 68 ~ 140, 100 = unperturbed axis
   progesteroneNgMl: number;
   cerebralBloodFlowMlMin100g: number; // 8 ~ 130 (rest ~50)
   cerebralPerfusionPressureMmHg: number; // 25 ~ 190

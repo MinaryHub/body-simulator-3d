@@ -69,6 +69,8 @@ export interface CardioParams {
 }
 
 export interface CardioDrivers {
+  /** bpm the circulating T3 adds to the sinus node's own rate, independent of autonomic tone. */
+  thyroidChronotropyBpm: number;
   /** Arterial pH; protons compete with calcium at the contractile proteins. */
   ph: number;
   sympathetic01: number;
@@ -262,6 +264,9 @@ function stepCardioOnce(
   // quickens a resting heart at altitude, where delivery is threatened although demand
   // has not changed at all.
   const hypoxicDrive = clamp01((0.93 - clamp01(d.sao2Frac)) / 0.12);
+  // The sinus node's intrinsic rate is set by which ion channels it expresses, and T3
+  // changes that. This term sits alongside the autonomic one rather than inside it.
+  const thyroidRate = d.thyroidChronotropyBpm;
   const hrTarget = clampNum(
     autonomicHr +
       hypoxicDrive * 22 +
@@ -271,7 +276,8 @@ function stepCardioOnce(
       volumeDrive +
       // Postprandial cardiac output demand for splanchnic hyperaemia (+5~15 bpm in vivo)
       d.digestiveDemand01 * 9 +
-      d.alcohol01 * 9 -
+      d.alcohol01 * 9 +
+      thyroidRate -
       (d.isSleeping ? 5 : 0),
     38,
     p.hrMax,

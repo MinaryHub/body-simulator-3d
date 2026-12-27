@@ -81,6 +81,10 @@ export interface MetabolismParams {
 }
 
 export interface MetabolismDrivers {
+  /** Local clock, 0 ~ 24 h. */
+  clockHour: number;
+  /** Basal rate multiplier from circulating T3; 1 when the axis is unperturbed. */
+  thyroidFactor: number;
   /** 1 outside the luteal phase; about 0.89 at its peak. */
   cycleInsulinFactor: number;
   /** 0 ~ 1 of the luteal hormonal state. */
@@ -416,7 +420,11 @@ export function stepMetabolism(
   // at rest, so there is no further heat to save, and the waking temperature rises by half
   // what it should. The extra heat is what carries the rest of the way.
   const lutealThermogenesis = 1 + 0.045 * d.luteal01;
-  st.eeKcalMin = p.bmrKcalMin * d.mets * tempQ10 * lutealThermogenesis + st.tefRateKcalMin;
+  // Basal rate is a regulated variable, not a constant from a formula. The thyroid factor
+  // is what makes a fasted body burn less than a fed one of the same size, which is the
+  // metabolic adaptation anyone who has dieted has run into.
+  st.eeKcalMin =
+    p.bmrKcalMin * d.mets * tempQ10 * lutealThermogenesis * d.thyroidFactor + st.tefRateKcalMin;
   st.expenditureKcal += st.eeKcalMin * dtMin;
 
   // At rest the fuel mix is set by substrate availability: insulin and glucose push toward
@@ -460,9 +468,19 @@ export function stepMetabolism(
     1500,
   );
   st.ghrelin = approach(st.ghrelin, ghrelinTarget, 22, dtMin);
+  // Leptin reports energy flowing through the fat cell, not how much fat is sitting in it.
+  // Its secretion needs glucose to be taken up and metabolised there, which is insulin's
+  // doing, so a day without eating halves it while the fat it comes from has barely changed.
+  // That fall is the starvation signal the hypothalamus acts on. Modelled as a fat-mass
+  // readout, as it was, leptin could not tell a fed body from a fasted one, and the thyroid
+  // axis downstream of it had nothing to respond to.
+  const adipocyteFlux = 0.35 + 0.65 * clamp01((st.insulin - 4) / 26);
+  // Leptin also runs a pronounced daily rhythm, peaking around midnight. It is part of why
+  // hunger is lowest in the small hours and why a night shift disorders appetite.
+  const leptinClock = 1 + 0.22 * Math.cos(((d.clockHour - 0.5) / 24) * Math.PI * 2);
   st.leptin = approach(
     st.leptin,
-    clampNum(0.52 * p.fatMassKg * (1 + 0.25 * clamp01(st.insulin / 60)), 0.8, 60),
+    clampNum(0.52 * p.fatMassKg * adipocyteFlux * leptinClock, 0.5, 60),
     180,
     dtMin,
   );

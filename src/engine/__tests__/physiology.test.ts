@@ -226,6 +226,76 @@ describe('Sleep architecture and the overnight cardiovascular profile', () => {
   });
 });
 
+describe('The thyroid axis: metabolic rate as a regulated variable', () => {
+  const idx = (min: number) => Math.round(min / STEP_MINUTES);
+  const threeMeals = () => [
+    createMealEventFromFood('korean_bibimbap', 120),
+    createMealEventFromFood('korean_bibimbap', 420),
+    createMealEventFromFood('korean_bibimbap', 780),
+  ];
+
+  it('peaks thyrotropin in the small hours and troughs it in the afternoon', () => {
+    const res = run('tsh-clock', threeMeals());
+    const afternoon = res.steps[idx(480)].vitals.cardio.tshMIuL; // 14:00
+    const smallHours = res.steps[idx(1080)].vitals.cardio.tshMIuL; // 00:00
+
+    // Which is why the time a sample was drawn matters as much as the number on it: the
+    // same thyroid reads differently at two in the morning and at two in the afternoon.
+    expect(smallHours).toBeGreaterThan(afternoon * 1.5);
+    expectInRange('afternoon TSH', afternoon, 0.4, 2.2);
+    expectInRange('small-hours TSH', smallHours, 1.2, 4.5);
+  });
+
+  it('produces the low-T3 state of a day without food', () => {
+    const fed = run('t3-fed', threeMeals());
+    const fasted = run('t3-fasted', []);
+    const end = (r: SimulationResult) => r.steps[idx(1380)].vitals;
+
+    // Leptin is what the hypothalamus reads, and it reports energy flowing through the fat
+    // cell rather than the fat sitting in it, so it falls over a day while the fat does not.
+    // Compared as a daily mean, because by five in the morning both bodies have been some
+    // hours without food and the instantaneous values converge.
+    const meanLeptin = (r: SimulationResult) =>
+      r.steps.reduce((t, x) => t + x.vitals.metab.leptinNgMl, 0) / r.steps.length;
+    expect(meanLeptin(fasted)).toBeLessThan(meanLeptin(fed) * 0.8);
+    // The conversion shifts, the active hormone falls, and the inactive isomer rises in its
+    // place. A low T3 with a high reverse T3 is the shunt; a low T3 with a low reverse T3
+    // would mean a failing gland instead, and telling them apart is the point of measuring.
+    expect(end(fasted).cardio.freeT3PmolL).toBeLessThan(end(fed).cardio.freeT3PmolL * 0.96);
+    expect(end(fasted).cardio.reverseT3NmolL).toBeGreaterThan(end(fed).cardio.reverseT3NmolL);
+    // Thyroxine is the week-long reservoir and barely moves across a single day.
+    expect(Math.abs(end(fasted).cardio.freeT4PmolL - end(fed).cardio.freeT4PmolL)).toBeLessThan(1);
+    // And the basal rate follows it down. This is metabolic adaptation, and the model could
+    // not produce it at all while basal rate was a constant from a formula.
+    expect(end(fasted).cardio.metabolicRatePct).toBeLessThan(end(fed).cardio.metabolicRatePct);
+    expectInRange('metabolic rate after a day fasted', end(fasted).cardio.metabolicRatePct, 92, 99.5);
+  });
+
+  it('raises the axis in the cold, which is the other half of staying warm', () => {
+    const warm = run('t3-warm', threeMeals(), { ambientTempC: 22 });
+    const cold = run('t3-cold', threeMeals(), { ambientTempC: 10 });
+    const end = (r: SimulationResult) => r.steps[idx(1380)].vitals.cardio;
+
+    // Shivering is the fast answer to cold and this is the slow one: the hypothalamus
+    // raises the axis, the conversion favours the active hormone, and the whole body runs
+    // warmer without having to work for it.
+    expect(end(cold).freeT3PmolL).toBeGreaterThan(end(warm).freeT3PmolL);
+    expect(end(cold).metabolicRatePct).toBeGreaterThan(end(warm).metabolicRatePct);
+    expect(end(cold).reverseT3NmolL).toBeLessThan(end(warm).reverseT3NmolL);
+  });
+
+  it('keeps an ordinary fed day inside the assay ranges', () => {
+    const res = run('t3-range', threeMeals());
+    for (const minute of [240, 720, 1200]) {
+      const c = res.steps[idx(minute)].vitals.cardio;
+      expectInRange(`TSH at ${minute}`, c.tshMIuL, 0.4, 4.2);
+      expectInRange(`free T4 at ${minute}`, c.freeT4PmolL, 12, 22);
+      expectInRange(`free T3 at ${minute}`, c.freeT3PmolL, 3.5, 6.5);
+      expectInRange(`reverse T3 at ${minute}`, c.reverseT3NmolL, 0.1, 0.5);
+    }
+  });
+});
+
 describe('The ovarian cycle, and the systems underneath it', () => {
   const idx = (min: number) => Math.round(min / STEP_MINUTES);
   const woman = (cycleDay: number): UserProfile => ({

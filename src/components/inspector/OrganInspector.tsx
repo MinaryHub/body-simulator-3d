@@ -236,6 +236,36 @@ interface VitalTile {
 
 const VITAL_TILES: VitalTile[] = [
   {
+    key: 'ft3',
+    label: '유리 T3',
+    unit: ' pmol/L',
+    low: 3.5,
+    high: 6.5,
+    get: (s) => ({
+      value: s.vitals.cardio.freeT3PmolL,
+      text: s.vitals.cardio.freeT3PmolL.toFixed(2),
+    }),
+  },
+  {
+    key: 'tsh',
+    label: '갑상선자극호르몬',
+    unit: ' mIU/L',
+    low: 0.4,
+    high: 4,
+    get: (s) => ({ value: s.vitals.cardio.tshMIuL, text: s.vitals.cardio.tshMIuL.toFixed(2) }),
+  },
+  {
+    key: 'bmrPct',
+    label: '기초대사율',
+    unit: ' %',
+    low: 96,
+    high: 106,
+    get: (s) => ({
+      value: s.vitals.cardio.metabolicRatePct,
+      text: s.vitals.cardio.metabolicRatePct.toFixed(1),
+    }),
+  },
+  {
     key: 'cbf',
     label: '뇌혈류',
     unit: ' mL/100g/분',
